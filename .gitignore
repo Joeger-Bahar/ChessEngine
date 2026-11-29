@@ -368,3 +368,6 @@ FodyWeavers.xsd
 /ChessEngine/src/stockfish
 /ChessEngine/src/BOT_SEARCH_CHANGES.md
 /ChessEngine/src/Claude outputs
+/ChessEngine/tuner/data
+/ChessEngine/tuner/tuning_error.png
+/ChessEngine/tuner/evalParams_tuned.hpp
