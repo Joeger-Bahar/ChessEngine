@@ -14,7 +14,7 @@ static inline uint64_t ByteSwap64(uint64_t x) { return _byteswap_uint64(x); }
 static inline uint64_t ByteSwap64(uint64_t x) { return __builtin_bswap64(x); }
 #endif
 
-#include "core/gamestate.hpp"
+#include "core/gameState.hpp"
 #include "core/bitboard.hpp"
 
 #define BOARD_RANK_1            0x00000000000000FFull

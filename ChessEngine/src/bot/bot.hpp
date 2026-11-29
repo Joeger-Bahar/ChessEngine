@@ -10,7 +10,7 @@
 #include "core/piece.hpp"
 #include "core/boardCalculator.hpp"
 #include "core/engine.hpp"
-#include "core/tt.hpp"
+#include "core/TT.hpp"
 #include "core/eval.hpp"
 #include "graphics/graphicsEngine.hpp"
 
