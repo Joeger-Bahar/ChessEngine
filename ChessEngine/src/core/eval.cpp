@@ -312,7 +312,7 @@ void Init(EvalInfo& info, int us)
 
 	// Pieces pinned to the king can only move along the pin
 
-	int ks = info.kingSq[us];
+	const int ks = info.kingSq[us];
 	Bitboard snipers = (T.rookRays[ks] & (PiecesOf(info, them, ROOK) | PiecesOf(info, them, QUEEN)))
 		| (T.bishopRays[ks] & (PiecesOf(info, them, BISHOP) | PiecesOf(info, them, QUEEN)));
 	info.pinned[us] = 0;
@@ -326,6 +326,16 @@ void Init(EvalInfo& info, int us)
 	info.mobilityArea[us] = ~(stuckPawns |
 		PiecesOf(info, us, KING) | PiecesOf(info, us, QUEEN) |
 		info.pinned[us] | PawnAttacksBB(them, info.pawns[them]));
+
+	// King ring, 3x3 box around king
+	int ringSq = std::clamp(Row(ks), 1, 6) * 8 + std::clamp(Col(ks), 1, 6);
+	info.kingRing[us] = (Movegen::GetKingAttacks()[ringSq] | (1ULL << ringSq)) & ~PawnDoubleAttacksBB(us, info.pawns[us]);
+
+	// Enemy pawns attacking our king ring count as attackers
+	info.attackersCount[them] = Count(info.kingRing[us] & PawnAttacksBB(them, info.pawns[them]));
+	info.kingAttacksCount[them] = 0;
+	for (int i = 0; i < 4; ++i)
+		info.attackerTypes[them][i] = 0;
 }
 
 S EvalPieces(EvalInfo& info, int us)
@@ -361,6 +371,13 @@ S EvalPieces(EvalInfo& info, int us)
 			info.attacked2[us] |= info.attacked[us][0] & att;
 			info.attacked[us][1 + type] |= att;
 			info.attacked[us][0] |= att;
+
+			if (att & info.kingRing[them])
+			{
+				info.attackersCount[us]++;
+				info.attackerTypes[us][type - KNIGHT]++;
+				info.kingAttacksCount[us] += Count(att & Movegen::GetKingAttacks()[info.kingSq[them]]);
+			}
 
 			int mobility = Count(att & info.mobilityArea[us]);
 			if (type == KNIGHT || type == BISHOP)
@@ -429,6 +446,115 @@ S EvalPieces(EvalInfo& info, int us)
 			}
 		}
 	}
+	return score;
+}
+
+// Our kings eval. Considers pawn shelter, enemy pawn storm, open files, 
+// and the number of attacking pieces
+S EvalKing(EvalInfo& info, int us)
+{
+	const int them = us ^ 1;
+	const BitboardBoard& board = *info.board;
+	const int ks = info.kingSq[us];
+	const Bitboard occ = board.occupied;
+	S score;
+
+	// Shelter and storm on the king's files and the two adjacent
+	Bitboard notBehind = ~T.forwardRanks[them][ks];
+	// Our pawns on the king's rank or in front
+	Bitboard ourPawns = info.pawns[us] & notBehind;
+	Bitboard theirPawns = info.pawns[them] & notBehind;
+	int center = std::clamp(Col(ks), 1, 6);
+	for (int file = center - 1; file <= center + 1; ++file)
+	{
+		Bitboard ours = ourPawns & FileBB(file);
+		Bitboard theirs = theirPawns & FileBB(file);
+
+		// The pawn closest to our side of the board
+		int ourRank = ours ? RelRank(us, us == WHITE ? MSB(ours) : LSB(ours)) : 0;
+		int theirRank = theirs ? RelRank(us, us == WHITE ? MSB(theirs) : LSB(theirs)) : 0;
+		int e = std::min(file, 7 - file);
+
+		score += Shelter[e][ourRank];
+
+		if (ourRank && ourRank == theirRank - 1) score += BlockedStorm[theirRank];
+		else score += Storm[e][theirRank];
+	}
+
+	int ourOpen = !(info.pawns[us] & FileBB(Col(ks)));
+	int theirOpen = !(info.pawns[them] & FileBB(Col(ks)));
+	score += KingOnFile[ourOpen][theirOpen];
+
+	// In the endgame, the king should be near its pawns
+	int minPawnDist = 0;
+	if (info.pawns[us])
+	{
+		minPawnDist = 8;
+		Bitboard p = info.pawns[us];
+		while (p && minPawnDist > 1)
+			minPawnDist = std::min(minPawnDist, T.distance[ks][PopLSB(p)]);
+	}
+	score += KingPawnDistance * minPawnDist;
+
+	Bitboard flank = KingFlank[Col(ks)];
+	if (!((info.pawns[WHITE] | info.pawns[BLACK]) & flank))
+		score += PawnlessFlank;
+
+	// Enemy attacks our half of the board near the king
+	Bitboard camp = ~(RelRankBB(us, 5) | RelRankBB(us, 6) | RelRankBB(us, 7));
+	Bitboard flankAttacked = info.attacked[them][0] & flank & camp;
+	int flankAttacks = Count(flankAttacked) + Count(flankAttacked & info.attacked2[them]);
+	score += FlankAttacks * flankAttacks;
+
+	// King danger, calculated by a count of the attack squared, so a big attack costs more
+	// than 2 small ones
+	Bitboard weak = info.attacked[them][0] & ~info.attacked2[us]
+		& (~info.attacked[us][0] | Attacked(info, us, KING) | Attacked(info, us, QUEEN));
+	Bitboard safe = ~info.pieces[them] & (~info.attacked[us][0] | (weak & info.attacked2[them]));
+
+	Bitboard ourQueens = PiecesOf(info, us, QUEEN);
+	Bitboard rookLines = Movegen::RookAttacks(ks, occ ^ ourQueens);
+	Bitboard bishopLines = Movegen::BishopAttacks(ks, occ ^ ourQueens);
+	Bitboard rookChecks = rookLines & Attacked(info, them, ROOK) & safe;
+	Bitboard queenChecks = (rookLines | bishopLines) & Attacked(info, them, QUEEN) & safe
+		& ~Attacked(info, us, QUEEN) & ~rookChecks;
+	Bitboard bishopChecks = bishopLines & Attacked(info, them, BISHOP) & safe & ~queenChecks;
+	Bitboard knightChecks = Movegen::GetKnightAttacks()[ks] & Attacked(info, them, KNIGHT);
+	Bitboard unsafeChecks = (rookLines & Attacked(info, them, ROOK) & ~safe)
+		| (bishopLines & Attacked(info, them, BISHOP) & ~safe)
+		| (knightChecks & ~safe);
+	int f[14] =
+	{
+		info.attackerTypes[them][0],
+		info.attackerTypes[them][1],
+		info.attackerTypes[them][2],
+		info.attackerTypes[them][3],
+		info.kingAttacksCount[them],
+		Count(info.kingRing[us] & weak),
+		Count(knightChecks & safe),
+		Count(bishopChecks),
+		Count(rookChecks),
+		Count(queenChecks),
+		Count(unsafeChecks),
+		PiecesOf(info, them, QUEEN) ? 0 : 1,
+		flankAttacks,
+		1
+	};
+	bool on = info.attackersCount[them] > 1 - Count(PiecesOf(info, them, QUEEN));
+
+	if (on)
+	{
+		int mg = 0;
+		int eg = 0;
+		for (int i = 0; i < 14; ++i)
+		{
+			mg += Danger[i].mg * f[i];
+			eg += Danger[i].eg * f[i];
+		}
+		// The attacker gets the bonus (mg grows with the square of the attack)
+		info.score[them] += S(std::max(mg, 0) * std::max(mg, 0) / 720, std::max(eg, 0) / 20);
+	}
+
 	return score;
 }
 
@@ -511,6 +637,9 @@ int Eval(Color player, const Engine* engine)
 	Init(info, BLACK);
 	for (int c = 0; c < 2; ++c)
 		info.score[c] += EvalPieces(info, c);
+
+	for (int c = 0; c < 2; ++c)
+		info.score[c] += EvalKing(info, c);
 
 	// Small bonus for STM
 	info.score[IsWhite(GameState::currentPlayer) ? WHITE : BLACK] += Tempo;

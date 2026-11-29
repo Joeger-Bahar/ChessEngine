@@ -259,5 +259,67 @@ constexpr S RookOnQueenFile = S(5, 5);
 // Shut in by its own king (twice when the king can't castle)
 constexpr S TrappedRook = S(-25, -5);
 
-// For the side to move (unused)
+// [distance of the file from the edge][rank of our pawn, 0 = none]: unmoved pawns shelter best
+constexpr S Shelter[4][8] = {
+	{
+		S(-25, 0), S(20, 0), S(12, 0), S(0, 0), S(-5, 0), S(-10, 0), S(-10, 0), S(0, 0),
+	},
+	{
+		S(-25, 0), S(20, 0), S(12, 0), S(0, 0), S(-5, 0), S(-10, 0), S(-10, 0), S(0, 0),
+	},
+	{
+		S(-25, 0), S(20, 0), S(12, 0), S(0, 0), S(-5, 0), S(-10, 0), S(-10, 0), S(0, 0),
+	},
+	{
+		S(-25, 0), S(20, 0), S(12, 0), S(0, 0), S(-5, 0), S(-10, 0), S(-10, 0), S(0, 0),
+	},
+};
+
+// [distance from the edge][rank of their most advanced pawn, 0 = none]: close is dangerous
+constexpr S Storm[4][8] = {
+	{
+		S(0, 0), S(-10, 0), S(-30, 0), S(-20, 0), S(-10, 0), S(-5, 0), S(0, 0), S(0, 0),
+	},
+	{
+		S(0, 0), S(-10, 0), S(-30, 0), S(-20, 0), S(-10, 0), S(-5, 0), S(0, 0), S(0, 0),
+	},
+	{
+		S(0, 0), S(-10, 0), S(-30, 0), S(-20, 0), S(-10, 0), S(-5, 0), S(0, 0), S(0, 0),
+	},
+	{
+		S(0, 0), S(-10, 0), S(-30, 0), S(-20, 0), S(-10, 0), S(-5, 0), S(0, 0), S(0, 0),
+	},
+};
+
+// Their pawn stopped by ours, by its rank: less dangerous
+constexpr S BlockedStorm[8] = {
+	S(0, 0), S(0, 0), S(0, 0), S(-8, 0), S(-4, 0), S(0, 0), S(0, 0), S(0, 0),
+};
+
+// [no pawn of ours on the king's file][no pawn of theirs on it]
+constexpr S KingOnFile[2][2] = {
+	{
+		S(0, 0), S(-5, 0),
+	},
+	{
+		S(-15, 0), S(-25, 0),
+	},
+};
+
+// King on a flank without any pawns
+constexpr S PawnlessFlank = S(-15, -40);
+
+// Per enemy attack on our side near the king
+constexpr S FlankAttacks = S(-2, 0);
+
+// Per square from our closest pawn (endgame)
+constexpr S KingPawnDistance = S(0, -8);
+
+// King danger weights: knight, bishop, rook, queen attackers, attacks next to the king, weak ring squares,
+// safe knight, bishop, rook, queen checks, unsafe checks, no queen, flank attacks, constant
+constexpr S Danger[14] = {
+	S(40, 40), S(30, 30), S(40, 40), S(60, 60), S(10, 10), S(15, 15), S(60, 60), S(40, 40), S(60, 60), S(50, 50), S(10, 10), S(-200, -200), S(2, 2), S(-40, -40),
+};
+
+// For the side to move
 constexpr S Tempo = S(20, 10);
