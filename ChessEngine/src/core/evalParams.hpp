@@ -226,6 +226,31 @@ constexpr S PassedRank[8] = {
 	S(0, 0), S(5, 10), S(5, 15), S(10, 25), S(20, 45), S(40, 80), S(70, 130), S(0, 0),
 };
 
+// Passed pawn by rank, per square our king is from the square in front of it
+constexpr S PassedOurKing[8] = {
+	S(0, 0), S(0, 0), S(0, 0), S(0, -2), S(0, -4), S(0, -6), S(0, -8), S(0, 0),
+};
+
+// Per square their king is from it
+constexpr S PassedTheirKing[8] = {
+	S(0, 0), S(0, 0), S(0, 0), S(0, 4), S(0, 8), S(0, 12), S(0, 16), S(0, 0),
+};
+
+// Nothing of theirs attacks or blocks the way to promotion
+constexpr S PassedFreePath[8] = {
+	S(0, 0), S(0, 0), S(0, 0), S(5, 10), S(10, 20), S(20, 40), S(30, 60), S(0, 0),
+};
+
+// Only the next square is safe
+constexpr S PassedSafeStop[8] = {
+	S(0, 0), S(0, 0), S(0, 0), S(2, 5), S(5, 10), S(10, 20), S(15, 30), S(0, 0),
+};
+
+// Something stands right in front of it
+constexpr S PassedBlocked[8] = {
+	S(0, 0), S(0, 0), S(0, 0), S(-3, -5), S(-5, -10), S(-8, -15), S(-10, -20), S(0, 0),
+};
+
 // Defended by a pawn, no enemy pawn can chase it
 constexpr S KnightOutpost = S(25, 15);
 
@@ -256,8 +281,41 @@ constexpr S RookSemiOpenFile = S(12, 6);
 
 constexpr S RookOnQueenFile = S(5, 5);
 
+// Our knight or bishop attacks a pawn, knight, bishop, rook, queen, king
+constexpr S ThreatByMinor[6] = {
+	S(5, 15), S(25, 30), S(25, 30), S(40, 40), S(50, 50), S(0, 0),
+};
+
+// Our rook attacks a weak pawn, knight, bishop, rook, queen, king
+constexpr S ThreatByRook[6] = {
+	S(3, 15), S(20, 25), S(20, 25), S(0, 15), S(40, 40), S(0, 0),
+};
+
 // Shut in by its own king (twice when the king can't castle)
 constexpr S TrappedRook = S(-25, -5);
+
+// Our king attacks a weak piece
+constexpr S ThreatByKing = S(10, 30);
+
+// Weak and undefended (or a piece we attack twice)
+constexpr S Hanging = S(30, 20);
+
+// A weak piece only their queen defends
+constexpr S WeakQueenProtection = S(10, 0);
+
+// Per square both sides fight over
+constexpr S RestrictedPiece = S(3, 3);
+
+// Our safe pawn attacks a piece
+constexpr S ThreatBySafePawn = S(60, 35);
+
+// A safe pawn push would attack a piece
+constexpr S ThreatByPawnPush = S(15, 10);
+
+// Per safe square a knight could attack their queen from
+constexpr S KnightOnQueen = S(8, 5);
+
+constexpr S SliderOnQueen = S(20, 10);
 
 // [distance of the file from the edge][rank of our pawn, 0 = none]: unmoved pawns shelter best
 constexpr S Shelter[4][8] = {
@@ -315,11 +373,18 @@ constexpr S FlankAttacks = S(-2, 0);
 // Per square from our closest pawn (endgame)
 constexpr S KingPawnDistance = S(0, -8);
 
+// Per unit of space (middlegame)
+constexpr S Space = S(3, 0);
+
 // King danger weights: knight, bishop, rook, queen attackers, attacks next to the king, weak ring squares,
 // safe knight, bishop, rook, queen checks, unsafe checks, no queen, flank attacks, constant
 constexpr S Danger[14] = {
 	S(40, 40), S(30, 30), S(40, 40), S(60, 60), S(10, 10), S(15, 15), S(60, 60), S(40, 40), S(60, 60), S(50, 50), S(10, 10), S(-200, -200), S(2, 2), S(-40, -40),
 };
+
+// Complexity weights: passed pawns, pawns, outflanking, pawns on both flanks, infiltration, pawn endgame,
+// almost unwinnable, constant
+constexpr int Complexity[8] = { 5, 5, 4, 10, 10, 25, -20, -50 };
 
 // For the side to move
 constexpr S Tempo = S(20, 10);

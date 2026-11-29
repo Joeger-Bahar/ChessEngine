@@ -558,6 +558,130 @@ S EvalKing(EvalInfo& info, int us)
 	return score;
 }
 
+// Enemy pieces we attack
+S EvalThreats(EvalInfo& info, int us)
+{
+	const int them = us ^ 1;
+	const BitboardBoard& board = *info.board;
+	S score;
+
+	Bitboard nonPawnEnemies = info.pieces[them] & ~info.pawns[them];
+	Bitboard stronglyProtected = Attacked(info, them, PAWN) | (info.attacked2[them] & ~info.attacked2[us]);
+	Bitboard defended = nonPawnEnemies & stronglyProtected;
+	Bitboard weak = info.pieces[them] & ~stronglyProtected & info.attacked[us][0];
+
+	if (defended | weak)
+	{
+		Bitboard b = (defended | weak) & (Attacked(info, us, KNIGHT) | Attacked(info, us, BISHOP));
+		while (b)
+		{
+			int type = TypeOn(info, PopLSB(b));
+			score += ThreatByMinor[type];
+		}
+		b = weak & Attacked(info, us, ROOK);
+		while (b)
+		{
+			int type = TypeOn(info, PopLSB(b));
+			score += ThreatByRook[type];
+		}
+		if (weak & Attacked(info, us, KING)) score += ThreatByKing;
+
+		b = ~info.attacked[them][0] | (nonPawnEnemies & info.attacked2[us]);
+		int n = Count(weak & b);
+		score += Hanging * n;
+		n = Count(weak & Attacked(info, them, QUEEN));
+		score += WeakQueenProtection * n;
+	}
+
+	// Squares both sides attack where the enemy isn't strongly protected
+	int n = Count(info.attacked[them][0] & ~stronglyProtected & info.attacked[us][0]);
+	score += RestrictedPiece * n;
+
+	// Our safe pawns attacking enemy pieces
+	Bitboard safe = ~info.attacked[them][0] | info.attacked[us][0];
+	n = Count(PawnAttacksBB(us, info.pawns[us] & safe) & nonPawnEnemies);
+	score += ThreatBySafePawn * n;
+
+	// Pawn pushes that would attack an enemy piece
+	Bitboard push = Up(us, info.pawns[us]) & ~board.occupied;
+	push |= Up(us, push & RelRankBB(us, 2)) & ~board.occupied;
+	push &= ~Attacked(info, them, PAWN) & safe;
+	n = Count(PawnAttacksBB(us, push) & nonPawnEnemies);
+	score += ThreatByPawnPush * n;
+
+	// Safe squares where our pieces could attack the enemy queen
+	Bitboard theirQueens = PiecesOf(info, them, QUEEN);
+	if (Count(theirQueens) == 1)
+	{
+		int qs = LSB(theirQueens);
+		int imbalance = (Count(PiecesOf(info, us, QUEEN)) == 0) ? 2 : 1;
+		Bitboard safeSq = info.mobilityArea[us] & ~info.pawns[us] & ~stronglyProtected;
+
+		n = Count(Attacked(info, us, KNIGHT) & Movegen::GetKnightAttacks()[qs] & safeSq) * imbalance;
+		score += KnightOnQueen * n;
+
+		Bitboard b = (Attacked(info, us, BISHOP) & Movegen::BishopAttacks(qs, board.occupied)) |
+			(Attacked(info, us, ROOK) & Movegen::RookAttacks(qs, board.occupied));
+		n = Count(b & safeSq & info.attacked2[us]) * imbalance;
+		score += SliderOnQueen * n;
+ 	}
+	return score;
+}
+
+S EvalPassed(EvalInfo& info, int us)
+{
+	const int them = us ^ 1;
+	const Bitboard occ = info.board->occupied;
+	S score;
+
+	Bitboard b = info.passed[us];
+	while (b)
+	{
+		int sq = PopLSB(b);
+		int r = RelRank(us, sq);
+		if (r < 3) continue;
+
+		int blockSq = us == WHITE ? sq - 8 : sq + 8;
+		int theirDist = std::min(T.distance[info.kingSq[them]][blockSq], 5);
+		int ourDist = std::min(T.distance[info.kingSq[us]][blockSq], 5);
+		
+		score += PassedTheirKing[r] * theirDist;
+		score += PassedOurKing[r] * ourDist;
+
+		if (occ & (1ULL << blockSq))
+			score += PassedBlocked[r];
+		else
+		{
+			Bitboard path = T.forwardFile[us][sq];
+			Bitboard unsafe = path & (info.attacked[them][0] | info.pieces[them]);
+			if (!unsafe) score += PassedFreePath[r];
+			else if (!(unsafe & (1ULL << blockSq))) score += PassedSafeStop[r];
+		}
+	}
+	return score;
+}
+
+// Safe squares behind our pawn chain in the center.
+// Worth more with more pieces on the board
+S EvalSpace(EvalInfo& info, int us, int phase, int blockedPawns)
+{
+	const int them = us ^ 1;
+	if (phase < 18)
+		return S();
+
+	Bitboard spaceMask = CenterFiles & (RelRankBB(us, 1) | RelRankBB(us, 2) | RelRankBB(us, 3));
+	Bitboard safe = spaceMask & ~info.pawns[us] & ~Attacked(info, them, PAWN);
+	Bitboard behind = info.pawns[us];
+	behind |= Down(us, behind);
+	behind |= Down(us, Down(us, behind));
+
+	int bonus = Count(safe) * Count(behind & safe & ~info.attacked[them][0]);
+	int weight = Count(info.pieces[us]) - 3 + std::min(blockedPawns, 9);
+	int n = bonus * weight * weight / 256;
+
+	return Space * n;
+}
+
 
 int Eval(Color player, const Engine* engine)
 {
@@ -635,16 +759,53 @@ int Eval(Color player, const Engine* engine)
 
 	Init(info, WHITE);
 	Init(info, BLACK);
+
 	for (int c = 0; c < 2; ++c)
 		info.score[c] += EvalPieces(info, c);
 
 	for (int c = 0; c < 2; ++c)
 		info.score[c] += EvalKing(info, c);
 
+	for (int c = 0; c < 2; ++c)
+		info.score[c] += EvalThreats(info, c);
+
+	for (int c = 0; c < 2; ++c)
+		info.score[c] += EvalPassed(info, c);
+
+	int blockedPawns = Count(info.pawns[WHITE] & Down(WHITE, info.pawns[BLACK]))
+		+ Count(info.pawns[BLACK] & Down(BLACK, info.pawns[WHITE]));
+	for (int c = 0; c < 2; ++c)
+		info.score[c] += EvalSpace(info, c, phase, blockedPawns);
+
 	// Small bonus for STM
 	info.score[IsWhite(GameState::currentPlayer) ? WHITE : BLACK] += Tempo;
 
 	S total = info.score[WHITE] - info.score[BLACK];
+
+	// How likely the side ahead in the endgame can still win
+	const int wk = info.kingSq[WHITE];
+	const int bk = info.kingSq[BLACK];
+	const Bitboard allPawns = info.pawns[WHITE] | info.pawns[BLACK];
+	int outflanking = std::abs(Col(wk) - Col(bk)) - std::abs(Row(wk) - Row(bk));
+	bool bothFlanks = (allPawns & QueenSide) && (allPawns & KingSide);
+	bool infiltration = RelRank(WHITE, wk) > 3 || RelRank(BLACK, bk) > 3;
+	bool noPieces = !(board.occupied & ~allPawns & ~board.pieceBitboards[WHITE][KING] &
+		~board.pieceBitboards[BLACK][KING]);
+	int cf[8] = {
+			Count(info.passed[WHITE] | info.passed[BLACK]),
+			Count(allPawns),
+			outflanking,
+			bothFlanks,
+			infiltration,
+			noPieces,
+			outflanking < 0 && !bothFlanks,
+			1
+	};
+	int complexity = 0;
+	for (int i = 0; i < 8; ++i)
+		complexity += Complexity[i] * cf[i];
+	int sign = (total.eg > 0) - (total.eg < 0);
+	total.eg += sign * std::max(complexity, -std::abs(total.eg));
 
 	int scale = ScaleFactor(info, total.eg);
 	// Blend middle and end game by phase
