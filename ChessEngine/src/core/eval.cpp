@@ -181,6 +181,16 @@ struct PawnEntry
 constexpr int PAWN_TABLE_BITS = 13;
 thread_local PawnEntry pawnTable[1 << PAWN_TABLE_BITS];
 
+// Cache for the material imbalance by piece coutns
+struct MaterialEntry
+{
+	uint64_t key = ~0ULL; // The piece counts for it. ~0 = empty. Real keys only use 40 bits
+	S score[2];
+};
+
+constexpr int MATERIAL_TABLE_BITS = 10;
+thread_local MaterialEntry materialTable[1 << MATERIAL_TABLE_BITS];
+
 inline Bitboard Attacked(const EvalInfo& info, int c, int type) { return info.attacked[c][1 + type]; }
 inline Bitboard PiecesOf(const EvalInfo& info, int c, int type) { return info.board->pieceBitboards[c][type]; }
 inline int TypeOn(const EvalInfo& info, int sq) { return (int)info.mailbox[sq].GetPiece().GetType() - 1; }
@@ -625,6 +635,19 @@ S EvalThreats(EvalInfo& info, int us)
 		n = Count(b & safeSq & info.attacked2[us]) * imbalance;
 		score += SliderOnQueen * n;
  	}
+
+	if (IsWhite(GameState::currentPlayer) == (us == WHITE))
+	{
+		Bitboard minors = PiecesOf(info, them, KNIGHT) | PiecesOf(info, them, BISHOP);
+		Bitboard majors = PiecesOf(info, them, ROOK) | PiecesOf(info, them, QUEEN);
+		Bitboard winnable = ((minors | majors) & info.attacked[us][0] & ~info.attacked[them][0])
+			| ((minors | majors) & Attacked(info, us, PAWN))
+			| (majors & (Attacked(info, us, KNIGHT) | Attacked(info, us, BISHOP)))
+			| (PiecesOf(info, them, QUEEN) &
+			   Attacked(info, us, ROOK));
+		score += ThreatSideToMove * Count(winnable);
+	}
+
 	return score;
 }
 
@@ -675,13 +698,12 @@ S EvalSpace(EvalInfo& info, int us, int phase, int blockedPawns)
 	behind |= Down(us, behind);
 	behind |= Down(us, Down(us, behind));
 
-	int bonus = Count(safe) * Count(behind & safe & ~info.attacked[them][0]);
+	int bonus = Count(safe) + Count(behind & safe & ~info.attacked[them][0]);
 	int weight = Count(info.pieces[us]) - 3 + std::min(blockedPawns, 9);
 	int n = bonus * weight * weight / 256;
 
 	return Space * n;
 }
-
 
 int Eval(Color player, const Engine* engine)
 {
@@ -756,6 +778,48 @@ int Eval(Color player, const Engine* engine)
 		n = Count(board.pieceBitboards[us][ROOK]) * pawnCount;
 		info.score[us] += RookPawns * n;
 	}
+
+	// Material imbalance: a weight for every pair of piece types
+	uint64_t materialKey = 0;
+	for (int c = 0; c < 2; ++c)
+		for (int type = PAWN; type <= QUEEN; ++type)
+			materialKey = (materialKey << 4) | Count(board.pieceBitboards[c][type]);
+
+	MaterialEntry& material = materialTable[(materialKey * 0x9E3779B97F4A7C15ULL) >> (64 - MATERIAL_TABLE_BITS)];
+	if (material.key != materialKey)
+	{
+		material.key = materialKey;
+		// pieceCount[c][0] is 1 is c has the bishop pair, then come c's pawns, knights, bishop, rooks, and queens
+		int pieceCount[2][6];
+		for (int c = 0; c < 2; ++c)
+		{
+			pieceCount[c][0] = Count(board.pieceBitboards[c][BISHOP]) >= 2;
+			for (int type = PAWN; type <= QUEEN; ++type)
+			{
+				pieceCount[c][1 + type] = Count(board.pieceBitboards[c][type]);
+			}
+		}
+		for (int us = 0; us < 2; ++us)
+		{
+			const int them = us ^ 1;
+			S sum;
+			for (int i = 0; i < 6; ++i)
+			{
+				if (!pieceCount[us][i])
+					continue;
+				// Our type i with each of our types up to i, and with each of their types below i
+				for (int j = 0; j <= i; ++j)
+					sum += ImbalanceOurs[i][j] * (pieceCount[us][i] * pieceCount[us][j]);for (int j = 0; j <= i; ++j)
+				for (int j = 0; j <= i; ++j)
+					sum += ImbalanceTheirs[i][j] * (pieceCount[us][i] * pieceCount[them][j]);
+			}
+			material.score[us] = S(sum.mg / 16, sum.eg / 16);
+		}
+
+	}
+
+	info.score[WHITE] += material.score[WHITE];
+	info.score[BLACK] += material.score[BLACK];
 
 	Init(info, WHITE);
 	Init(info, BLACK);

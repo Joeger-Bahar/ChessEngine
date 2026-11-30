@@ -185,6 +185,31 @@ constexpr S MobilityQueen[28] = {
 	S(-7, -4), S(-11, -12), S(-2, -9), S(-6, -8),
 };
 
+// Material imbalance: what pieces are worth together, in 1/16 centipawn (16 = 1 centipawn).
+// Row = one of our piece types, column = the type it pairs with: the bishop pair (1 if we have two bishops),
+// pawns, knights, bishops, rooks, queens. A pair counts (number of row pieces) x (number of column pieces).
+// ImbalanceOurs pairs our pieces with our own (the diagonal pairs a type with itself), ImbalanceTheirs with
+// theirs. Only the entries left of the diagonal, and in Ours the diagonal itself, are used; the rest stay 0.
+constexpr S ImbalanceOurs[6][6] = {
+	//  pair           pawn           knight         bishop         rook           queen
+	{ S(400, 616),   S(0, 0),       S(0, 0),       S(0, 0),       S(0, 0),       S(0, 0)       }, // Bishop pair
+	{ S(-55, 46),    S(66, -28),    S(0, 0),       S(0, 0),       S(0, 0),       S(0, 0)       }, // Pawn
+	{ S(-65, -167),  S(121, 225),   S(-9, -14),    S(0, 0),       S(0, 0),       S(0, 0)       }, // Knight
+	{ S(-3, 62),     S(123, 122),   S(55, 53),     S(-60, 28),    S(0, 0),       S(0, 0)       }, // Bishop
+	{ S(192, -53),   S(86, 85),     S(205, -74),   S(263, -17),   S(130, -233),  S(0, 0)       }, // Rook
+	{ S(-49, 69),    S(88, 258),    S(-34, -38),   S(-24, -31),   S(-360, -238), S(-94, -77)   }, // Queen
+};
+
+constexpr S ImbalanceTheirs[6][6] = {
+	//  pair          pawn          knight        bishop        rook          queen
+	{ S(0, 0),      S(0, 0),      S(0, 0),      S(0, 0),      S(0, 0),      S(0, 0)      }, // Bishop pair
+	{ S(44, -78),   S(0, 0),      S(0, 0),      S(0, 0),      S(0, 0),      S(0, 0)      }, // Pawn
+	{ S(-19, -97),  S(99, 148),   S(0, 0),      S(0, 0),      S(0, 0),      S(0, 0)      }, // Knight
+	{ S(-228, 369), S(137, 86),   S(151, -155), S(0, 0),      S(0, 0),      S(0, 0)      }, // Bishop
+	{ S(-45, -262), S(122, 91),   S(-22, 58),   S(-66, -150), S(0, 0),      S(0, 0)      }, // Rook
+	{ S(-45, -50),  S(192, 566),  S(208, 443),  S(-74, 328),  S(-197, 349), S(0, 0)      }, // Queen
+};
+
 // Two bishops, more in the endgame
 constexpr S BishopPair = S(30, 63);
 
@@ -316,6 +341,9 @@ constexpr S ThreatByPawnPush = S(15, 13);
 constexpr S KnightOnQueen = S(7, -2);
 
 constexpr S SliderOnQueen = S(11, -3);
+
+// Per enemy piece the STM can win right away: undefended or attacked by cheaper piece
+constexpr S ThreatSideToMove = S(36, 53);
 
 // [distance of the file from the edge][rank of our pawn, 0 = none]: unmoved pawns shelter best
 constexpr S Shelter[4][8] = {
