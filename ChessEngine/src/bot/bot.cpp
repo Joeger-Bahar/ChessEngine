@@ -18,31 +18,31 @@
 using namespace std::chrono;
 
 // Constants for the search for SPSA tuning
-TUNABLE(LMRBase, 75, 25, 150);			// LMR table: LMRBase / 100 + log(depth) * log(moves) / (LMRDivisor / 100)
-TUNABLE(LMRDivisor, 225, 150, 400);
-TUNABLE(LMRHistoryDiv, 8192, 4096, 16384);
-TUNABLE(AspDelta, 25, 12, 50);			// First aspiration window: score += AspDelta
-TUNABLE(RazorMargin, 300, 150, 600);	// Razoring margin per ply
-TUNABLE(RFPMargin, 80, 40, 160);		// Reverse futility margin per ply
+TUNABLE(LMRBase, 71, 25, 150);			// LMR table: LMRBase / 100 + log(depth) * log(moves) / (LMRDivisor / 100)
+TUNABLE(LMRDivisor, 240, 150, 400);
+TUNABLE(LMRHistoryDiv, 7093, 4096, 16384);
+TUNABLE(AspDelta, 19, 12, 50);			// First aspiration window: score += AspDelta
+TUNABLE(RazorMargin, 314, 150, 600);	// Razoring margin per ply
+TUNABLE(RFPMargin, 74, 40, 160);		// Reverse futility margin per ply
 TUNABLE(RFPDepth, 7, 4, 12);			// Reverse futility pruning up to this depth
-TUNABLE(NMPBase, 2, 1, 4);				// Null move reduction: NMPBase + depth / NMPDepthDiv 
-TUNABLE(NMPDepthDiv, 4, 2, 8);          //                      + (eval - beta) / NMPEvalDiv
-TUNABLE(NMPEvalDiv, 200, 100, 400);
-TUNABLE(ProbCutMargin, 200, 100, 400);  // ProbCut: how far above beta a capture has to get
-TUNABLE(SEMargin, 16, 8, 32);           // Singular extension margin: SEMargin / 8 centipawns per ply
-TUNABLE(DoubleExtMargin, 20, 10, 40);   // Double extension when this far below the singular beta
+TUNABLE(NMPBase, 3, 1, 4);				// Null move reduction: NMPBase + depth / NMPDepthDiv 
+TUNABLE(NMPDepthDiv, 3, 2, 8);          //                      + (eval - beta) / NMPEvalDiv
+TUNABLE(NMPEvalDiv, 203, 100, 400);
+TUNABLE(ProbCutMargin, 197, 100, 400);  // ProbCut: how far above beta a capture has to get
+TUNABLE(SEMargin, 15, 8, 32);           // Singular extension margin: SEMargin / 8 centipawns per ply
+TUNABLE(DoubleExtMargin, 19, 10, 40);   // Double extension when this far below the singular beta
 TUNABLE(LMPBase, 3, 1, 8);              // Late move pruning after (LMPBase + depth^2) moves (half when not improving) 
 TUNABLE(LMPDepth, 8, 4, 12);            // Late move pruning up to this depth
-TUNABLE(FutilityBase, 100, 50, 200);    // Futility pruning: eval + FutilityBase + FutilityMult * LMRDepth <= alpha
-TUNABLE(FutilityMult, 110, 55, 220);
+TUNABLE(FutilityBase, 102, 50, 200);    // Futility pruning: eval + FutilityBase + FutilityMult * LMRDepth <= alpha
+TUNABLE(FutilityMult, 103, 55, 220);
 TUNABLE(FutilityDepth, 6, 3, 10);       // Futility pruning up to this LMRDepth
-TUNABLE(SEEQuietMult, 30, 15, 60);      // SEE pruning of quiet moves: threshhold -SEEQuietMult * lmrDepth^2
+TUNABLE(SEEQuietMult, 28, 15, 60);      // SEE pruning of quiet moves: threshhold -SEEQuietMult * lmrDepth^2
 TUNABLE(SEEQuietDepth, 6, 3, 10);
-TUNABLE(SEECaptureMult, 100, 50, 200);  // SEE pruning of captures: threshold -SEECaptureMult * depth
+TUNABLE(SEECaptureMult, 95, 50, 200);  // SEE pruning of captures: threshold -SEECaptureMult * depth
 TUNABLE(SEECaptureDepth, 6, 3, 10);
 TUNABLE(HistBonusMult, 16, 8, 32);      // History bonus: HistBonusMult * depth^2 + 64 * depth - 64
-TUNABLE(HistBonusMax, 1500, 750, 3000); //    at most HistBonusMax
-TUNABLE(QSDeltaMargin, 200, 100, 400);  // Qsearch delta pruning margin
+TUNABLE(HistBonusMax, 1617, 750, 3000); //    at most HistBonusMax
+TUNABLE(QSDeltaMargin, 196, 100, 400);  // Qsearch delta pruning margin
 
 
 constexpr int INF = std::numeric_limits<int>::max() / 4;
