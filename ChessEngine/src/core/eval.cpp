@@ -767,18 +767,6 @@ int Eval(Color player, const Engine* engine)
 		info.pawnAttackSpan[us] = entry.span[us];
 	}
 
-	// Material combinations
-	for (int us = 0; us < 2; ++us)
-	{
-		if (Count(board.pieceBitboards[us][BISHOP]) >= 2) info.score[us] += BishopPair;
-		int pawnCount = Count(info.pawns[us]);
-		int n = Count(board.pieceBitboards[us][KNIGHT]) * pawnCount;
-		info.score[us] += KnightPawns * n;
-
-		n = Count(board.pieceBitboards[us][ROOK]) * pawnCount;
-		info.score[us] += RookPawns * n;
-	}
-
 	// Material imbalance: a weight for every pair of piece types
 	uint64_t materialKey = 0;
 	for (int c = 0; c < 2; ++c)
@@ -809,8 +797,8 @@ int Eval(Color player, const Engine* engine)
 					continue;
 				// Our type i with each of our types up to i, and with each of their types below i
 				for (int j = 0; j <= i; ++j)
-					sum += ImbalanceOurs[i][j] * (pieceCount[us][i] * pieceCount[us][j]);for (int j = 0; j <= i; ++j)
-				for (int j = 0; j <= i; ++j)
+					sum += ImbalanceOurs[i][j] * (pieceCount[us][i] * pieceCount[us][j]);
+				for (int j = 0; j < i; ++j)
 					sum += ImbalanceTheirs[i][j] * (pieceCount[us][i] * pieceCount[them][j]);
 			}
 			material.score[us] = S(sum.mg / 16, sum.eg / 16);
