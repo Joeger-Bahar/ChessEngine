@@ -1,5 +1,7 @@
 #include "uci.hpp"
+#include "bot/tune.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <vector>
 #include <string>
@@ -33,6 +35,8 @@ void Uci::HandleCommand(const std::string& line)
         std::cout << "id author Joeger" << std::endl;
         std::cout << "option name Hash type spin default 128 min 1 max 4096" << std::endl;
         std::cout << "option name Threads type spin default 1 min 1 max 1024" << std::endl;
+        for (const TunableParam& p : TunableParams())
+            std::cout << "option name " << p.name << " type spin default " << *p.value << " min " << p.min << " max " << p.max << std::endl;
         std::cout << "uciok" << std::endl;
     }
     else if (token == "isready")  std::cout << "readyok" << std::endl;
@@ -215,6 +219,16 @@ void Uci::HandleSetOption(std::istringstream& is)
         if (threads < 1) threads = 1;
         bot->SetThreadCount(threads);
         helperBots.clear(); // Main again at next search
+    }
+
+    for (TunableParam& p : TunableParams())
+    {
+        if (name == p.name && !value.empty())
+        {
+            *p.value = std::clamp(std::stoi(value), p.min, p.max);
+            bot->InitLMRTable(); // In case it was a LMR constant
+            helperBots.clear(); // Helpers are remade with new values
+        }
     }
 }
 

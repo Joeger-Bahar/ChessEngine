@@ -4,6 +4,7 @@
 #include "core/movegen.hpp"
 
 #include "tablebase.hpp"
+#include "tune.hpp"
 
 #include <limits>
 #include <iostream>
@@ -15,6 +16,34 @@
 #undef min
 #undef max
 using namespace std::chrono;
+
+// Constants for the search for SPSA tuning
+TUNABLE(LMRBase, 75, 25, 150);			// LMR table: LMRBase / 100 + log(depth) * log(moves) / (LMRDivisor / 100)
+TUNABLE(LMRDivisor, 225, 150, 400);
+TUNABLE(LMRHistoryDiv, 8192, 4096, 16384);
+TUNABLE(AspDelta, 25, 12, 50);			// First aspiration window: score += AspDelta
+TUNABLE(RazorMargin, 300, 150, 600);	// Razoring margin per ply
+TUNABLE(RFPMargin, 80, 40, 160);		// Reverse futility margin per ply
+TUNABLE(RFPDepth, 7, 4, 12);			// Reverse futility pruning up to this depth
+TUNABLE(NMPBase, 2, 1, 4);				// Null move reduction: NMPBase + depth / NMPDepthDiv 
+TUNABLE(NMPDepthDiv, 4, 2, 8);          //                      + (eval - beta) / NMPEvalDiv
+TUNABLE(NMPEvalDiv, 200, 100, 400);
+TUNABLE(ProbCutMargin, 200, 100, 400);  // ProbCut: how far above beta a capture has to get
+TUNABLE(SEMargin, 16, 8, 32);           // Singular extension margin: SEMargin / 8 centipawns per ply
+TUNABLE(DoubleExtMargin, 20, 10, 40);   // Double extension when this far below the singular beta
+TUNABLE(LMPBase, 3, 1, 8);              // Late move pruning after (LMPBase + depth^2) moves (half when not improving) 
+TUNABLE(LMPDepth, 8, 4, 12);            // Late move pruning up to this depth
+TUNABLE(FutilityBase, 100, 50, 200);    // Futility pruning: eval + FutilityBase + FutilityMult * LMRDepth <= alpha
+TUNABLE(FutilityMult, 110, 55, 220);
+TUNABLE(FutilityDepth, 6, 3, 10);       // Futility pruning up to this LMRDepth
+TUNABLE(SEEQuietMult, 30, 15, 60);      // SEE pruning of quiet moves: threshhold -SEEQuietMult * lmrDepth^2
+TUNABLE(SEEQuietDepth, 6, 3, 10);
+TUNABLE(SEECaptureMult, 100, 50, 200);  // SEE pruning of captures: threshold -SEECaptureMult * depth
+TUNABLE(SEECaptureDepth, 6, 3, 10);
+TUNABLE(HistBonusMult, 16, 8, 32);      // History bonus: HistBonusMult * depth^2 + 64 * depth - 64
+TUNABLE(HistBonusMax, 1500, 750, 3000); //    at most HistBonusMax
+TUNABLE(QSDeltaMargin, 200, 100, 400);  // Qsearch delta pruning margin
+
 
 constexpr int INF = std::numeric_limits<int>::max() / 4;
 constexpr int MATE_VAL = 1000000;
@@ -169,13 +198,18 @@ Bot::Bot(Engine* engine, Color color)
 	for (int i = 0; i < MAX_PLY; ++i)
 		moveLists[i].clear();
 
-	// Fill LMR table with values
+	InitLMRTable();
+
+	contHistory.assign(768 * 768, 0);
+}
+
+// Fill the LMR table. Called again from UCI when constants change
+void Bot::InitLMRTable()
+{
 	for (int d = 0; d < 64; ++d)
 		for (int m = 0; m < 64; ++m)
 			// Deeper move and deeper depth = bigger reduction
-			lmrTable[d][m] = (d == 0 || m == 0) ? 0 : int(0.75 + std::log(d) * std::log(m) / 2.25); // Standard tuned magic numbers
-
-	contHistory.assign(768 * 768, 0);
+			lmrTable[d][m] = (d == 0 || m == 0) ? 0 : int(LMRBase / 100.0 + std::log(d) * std::log(m) / (LMRDivisor / 100.0));
 }
 
 int PieceValue(Piece piece)
@@ -612,7 +646,7 @@ Move Bot::GetMove()
 		// Aspiration window
 		// From depth 5, search a narrow window around last iteration score
 		// Mostly lands inside so more pruning
-		int delta = 25;
+		int delta = AspDelta;
 		int windowAlpha = -INF;
 		int windowBeta = INF;
 
@@ -867,9 +901,8 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 	if (!pvNode && !inCheck && !excluded)
 	{
 		// Razoring
-		const int RAZORING_MARGIN = 300;
 		if (depth <= 2 && !followingNullMove &&
-			(staticEval + (RAZORING_MARGIN * depth) < alpha))
+			(staticEval + (RazorMargin * depth) < alpha))
 		{
 			int qEval = Qsearch(alpha - 1, alpha, ply); // Same position, so same ply
 			if (qEval < alpha) return qEval;
@@ -877,9 +910,8 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 	}
 
 	// Reverse futility pruning
-	int RFP_MARGIN = 80; // 80 centipawns to assume to opponent can't recover
-	if (!pvNode && !inCheck && !excluded && depth <= 7
-		&& staticEval - RFP_MARGIN * std::max(0, depth - improving) >= beta
+	if (!pvNode && !inCheck && !excluded && depth <= RFPDepth
+		&& staticEval - RFPMargin * std::max(0, depth - improving) >= beta
 		&& staticEval < MATE_VAL - MAX_PLY)
 		return (staticEval + beta) / 2; // Blend to be a bit safer
 
@@ -895,7 +927,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 	if (depth >= 3 && !pvNode && !inCheck && !excluded && hasNonPawn && staticEval >= beta && !(ss - 1)->nullMove)
 	{
 		// Adaptive reduction
-		int reduction = 2 + depth / 4 + std::min((staticEval - beta) / 200, 2);
+		int reduction = NMPBase + depth / NMPDepthDiv + std::min((staticEval - beta) / NMPEvalDiv, 2);
 
 		ss->nullMove = true;
 		ss->move = 0;
@@ -916,7 +948,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 
 	// ProbCut, if a capture beats beta by a big margin even in a shallow search,
 	// the full search would probably fail high too
-	const int probCutBeta = beta + 200;
+	const int probCutBeta = beta + ProbCutMargin;
 	if (!pvNode && !inCheck && !excluded && depth >= 5 && std::abs(beta) < MATE_VAL - MAX_PLY)
 	{
 		TTEntry entry;
@@ -978,7 +1010,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		&& ttEntry.flag != TT_ALPHA // Score is exact or lower bound
 		&& std::abs(ttEntry.score) < MATE_VAL - MAX_PLY)
 	{
-		int singularBeta = ttEntry.score - 2 * depth;
+		int singularBeta = ttEntry.score - SEMargin * depth / 8;
 		int singularDepth = (depth - 1) / 2;
 
 		ss->excludedMove = ttMove;
@@ -991,7 +1023,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 			singularExtension = 1; // No move comes close, extend the TT move
 
 			// Double extension, nothing comes near, so the TT move is forced
-			if (!pvNode && score < singularBeta - 20 && (ss - 1)->doubleExtensions < 6)
+			if (!pvNode && score < singularBeta - DoubleExtMargin && (ss - 1)->doubleExtensions < 6)
 				singularExtension = 2;
 		}
 		else if (singularBeta >= beta)
@@ -1027,7 +1059,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 	int captureCount = 0;
 
 	// For lmp
-	int lmpLimit = (3 + depth * depth) / (improving ? 1 : 2);
+	int lmpLimit = (LMPBase + depth * depth) / (improving ? 1 : 2);
 
 	// Loop through moves
 	for (Move move = NextMove(mp); !MoveIsNull(move); move = NextMove(mp))
@@ -1043,12 +1075,12 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		// Late move pruning
 		if (!pvNode && !inCheck && isQuiet && bestEval > -(MATE_VAL - MAX_PLY) && !engine->GivesCheck(move))
 		{
-			if (depth <= 8 && moveCount >= lmpLimit) { mp.skipQuiets = true; continue; }
+			if (depth <= LMPDepth && moveCount >= lmpLimit) { mp.skipQuiets = true; continue; }
 
 			// Futility pruning: even a good quiet move can't lift the static eval up to alpha
 			int lmrDepth = std::max(0, depth - 1 - lmrTable[std::min(depth, 63)][std::min(moveCount + 1, 63)]);
-			int futilityValue = staticEval + 100 + 110 * lmrDepth;
-			if (lmrDepth <= 6 && futilityValue <= alpha)
+			int futilityValue = staticEval + FutilityBase + FutilityMult * lmrDepth;
+			if (lmrDepth <= FutilityDepth && futilityValue <= alpha)
 			{
 				bestEval = std::max(bestEval, futilityValue);
 				mp.skipQuiets = true;
@@ -1056,13 +1088,13 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 			}
 
 			// SEE pruning quiet moves. Skip quiet moves that hang material
-			if (lmrDepth <= 6 && !SEE(move, -30 * lmrDepth * lmrDepth))
+			if (lmrDepth <= SEEQuietDepth && !SEE(move, -SEEQuietMult * lmrDepth * lmrDepth))
 				continue;
 		}
 
 		// SEE pruning captures. Skip captures that lose a lot of material
-		if (!pvNode && !inCheck && !isQuiet && depth <= 6 && bestEval > -(MATE_VAL - MAX_PLY)
-			&& !SEE(move, -100 * depth))
+		if (!pvNode && !inCheck && !isQuiet && depth <= SEECaptureDepth && bestEval > -(MATE_VAL - MAX_PLY)
+			&& !SEE(move, -SEECaptureMult * depth))
 			continue;
 
 		ss->move = move;
@@ -1116,7 +1148,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 				if (prev->pieceIndex >= 0)
 					history += contHistory[(prev->pieceIndex * 64 + GetEnd(prev->move)) * 768 + piece * 64 + to];
 			}
-			reduction -= history / 8192;
+			reduction -= history / LMRHistoryDiv;
 
 			// Stop from jumping into qsearch
 			reduction = std::clamp(reduction, 0, newDepth - 1);
@@ -1154,7 +1186,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		alpha = std::max(alpha, eval);
 		if (alpha >= beta)
 		{
-			int bonus = std::min(16 * depth * depth + 64 * depth - 64, 1500);
+			int bonus = std::min(HistBonusMult * depth * depth + 64 * depth - 64, HistBonusMax);
 
 			// Capture history, reward a capture that cut off, and penalize the cutoff move
 			if (captureMove)
@@ -1332,7 +1364,7 @@ int Bot::Qsearch(int alpha, int beta, int ply, int qply)
 		{
 			Piece captured = engine->GetBoard()[GetEnd(move)].GetPiece();
 			int gain = IsEnPassant(move) ? 100 : PieceValue(captured);
-			int futilityValue = standPat + gain + 200;
+			int futilityValue = standPat + gain + QSDeltaMargin;
 			if (gain > 0 && futilityValue <= alpha)
 			{
 				bestScore = std::max(bestScore, futilityValue);

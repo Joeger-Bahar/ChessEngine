@@ -59,6 +59,7 @@ public:
 
 	void Clear();
 	inline void SetHashSize(int megabytes) { tt.Resize(megabytes); }
+	void InitLMRTable(); // Fills lmrTable from LMRBase and LMRDivisor
 	inline void SetThreadCount(int threads) { this->threads = threads; }
 
 	// Lazy SMP. Helper threads run this same search on their own board, sharing the TT.
