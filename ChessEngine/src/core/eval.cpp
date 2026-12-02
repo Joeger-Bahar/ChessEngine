@@ -25,6 +25,31 @@ constexpr S operator-=(S& a, S b) { return S(a.mg -= b.mg, a.eg -= b.eg); }
 
 // Easy to use structs bc it doesn't start with NONE
 enum { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING };
+
+// The material + PST tables that BitboardBoard keeps it running totals with
+constexpr PsqTables MakePsqTables()
+{
+	PsqTables t{};
+	for (int c = 0; c < 2; ++c)
+	{
+		for (int type = PAWN; type <= KING; ++type)
+		{
+			for (int sq = 0; sq < 64; ++sq)
+			{
+				S value = PST[type][c == 0 ? sq : sq ^ 56];
+				if (type != KING)
+					value = value + PieceValue[type];
+				t.mg[c][type][sq] = value.mg;
+				t.eg[c][type][sq] = value.eg;
+			}
+		}
+	}
+
+	return t;
+}
+
+extern const PsqTables Psq = MakePsqTables();
+
 enum { WHITE, BLACK };
 
 constexpr Bitboard FileABB = 0x0101010101010101ULL;
@@ -147,9 +172,12 @@ struct Tables
 
 const Tables T;
 
+struct PawnEntry;
+
 // Everything the terms share
 struct EvalInfo
 {
+	PawnEntry* pawnEntry; // This position's pawn table entry
 	const BitboardBoard* board;
 	const Square* mailbox;
 	Bitboard pawns[2];
@@ -176,6 +204,8 @@ struct PawnEntry
 	S score[2];
 	Bitboard passed[2];
 	Bitboard span[2];
+	int kingSq[2] = { -1, -1 }; // This king square the shelter was worked our for
+	S shelter[2];
 };
 
 constexpr int PAWN_TABLE_BITS = 13;
@@ -459,14 +489,10 @@ S EvalPieces(EvalInfo& info, int us)
 	return score;
 }
 
-// Our kings eval. Considers pawn shelter, enemy pawn storm, open files, 
-// and the number of attacking pieces
-S EvalKing(EvalInfo& info, int us)
+S KingShelter(const EvalInfo& info, int us)
 {
 	const int them = us ^ 1;
-	const BitboardBoard& board = *info.board;
 	const int ks = info.kingSq[us];
-	const Bitboard occ = board.occupied;
 	S score;
 
 	// Shelter and storm on the king's files and the two adjacent
@@ -509,6 +535,28 @@ S EvalKing(EvalInfo& info, int us)
 	Bitboard flank = KingFlank[Col(ks)];
 	if (!((info.pawns[WHITE] | info.pawns[BLACK]) & flank))
 		score += PawnlessFlank;
+
+	return score;
+}
+
+// Our kings eval. Considers pawn shelter, enemy pawn storm, open files, 
+// and the number of attacking pieces
+S EvalKing(EvalInfo& info, int us)
+{
+	const int them = us ^ 1;
+	const BitboardBoard& board = *info.board;
+	const int ks = info.kingSq[us];
+	const Bitboard occ = board.occupied;
+
+	PawnEntry& pe = *info.pawnEntry;
+	if (pe.kingSq[us] != ks)
+	{
+		pe.kingSq[us] = ks;
+		pe.shelter[us] = KingShelter(info, us);
+	}
+	S score = pe.shelter[us];
+
+	Bitboard flank = KingFlank[Col(ks)];
 
 	// Enemy attacks our half of the board near the king
 	Bitboard camp = ~(RelRankBB(us, 5) | RelRankBB(us, 6) | RelRankBB(us, 7));
@@ -721,37 +769,20 @@ int Eval(Color player, const Engine* engine)
 	}
 
 	// Material and PST. Phase counts the pieces left from 24-0
-	int phase = 0;
-	for (int us = 0; us < 2; ++us)
-	{
-		for (int type = PAWN; type <= KING; ++type)
-		{
-			Bitboard b = board.pieceBitboards[us][type];
-			int n = Count(b);
-			if (type != KING)
-			{
-				info.score[us] += PieceValue[type] * n;
-			}
-			phase += n * (type == KNIGHT || type == BISHOP ? 1 : type == ROOK ? 2 : type == QUEEN ? 4 : 0);
-
-			while (b)
-			{
-				int sq = PopLSB(b);
-				int idx = us == WHITE ? sq : sq ^ 56;
-				info.score[us] += PST[type][idx];
-			}
-		}
-	}
-	phase = std::min(phase, 24);
+	for (int c = 0; c < 2; ++c)
+		info.score[c] += S(board.psqMg[c], board.psqEg[c]);
+	int phase = std::min(board.phase, 24);
 
 	// Pawn structure depends on the pawns so get it from cache if possible
 	uint64_t hash = (info.pawns[WHITE] ^ (info.pawns[BLACK] * 0x9E3779B97F4A7C15ULL)) * 0xD6E8FEB86659FD93ULL;
 	PawnEntry& entry = pawnTable[hash >> (64 - PAWN_TABLE_BITS)];
+	info.pawnEntry = &entry;
 	// Update if outdated
 	if (entry.pawns[WHITE] != info.pawns[WHITE] || entry.pawns[BLACK] != info.pawns[BLACK])
 	{
 		entry.pawns[WHITE] = info.pawns[WHITE];
 		entry.pawns[BLACK] = info.pawns[BLACK];
+		entry.kingSq[WHITE] = entry.kingSq[BLACK] = -1;
 		for (int us = 0; us < 2; ++us)
 		{
 			entry.score[us] = EvalPawns(info, us);
