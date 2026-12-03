@@ -46,6 +46,9 @@ struct MovePicker
 	size_t captureIndex = 0; // Next move in moveLists[ply]
 	size_t quietIndex = 0; // Next move in quietLists[ply]
 	bool skipQuiets = false; // Set by LMP. No more quiet moves
+	bool inCheck = false; // Only keep moves that can get out of check
+	int kingSq = -1;
+	Bitboard evasionSquares = 0;
 };
 
 class Bot

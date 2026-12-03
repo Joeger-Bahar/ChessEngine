@@ -753,6 +753,8 @@ S EvalSpace(EvalInfo& info, int us, int phase, int blockedPawns)
 	return Space * n;
 }
 
+Bitboard BetweenBB(int a, int b) { return T.between[a][b]; }
+
 int Eval(Color player, const Engine* engine)
 {
 	const BitboardBoard& board = engine->GetBitboardBoard();

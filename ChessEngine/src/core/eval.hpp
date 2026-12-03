@@ -9,3 +9,5 @@
 
 
 int Eval(Color player, const Engine* engine);
+
+Bitboard BetweenBB(int a, int b);

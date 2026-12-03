@@ -206,6 +206,60 @@ void Movegen::GetAllMoves(std::vector<Move>& moves, Color color, const BitboardB
 	moves.clear();
 	int c = IsWhite(color) ? 0 : 1;
 
+	// Captures only. Each piece type gets its own loop, so no move needs its flags worked out one by one
+	if (onlyNoisy && onlyCaptures)
+	{
+		const Bitboard enemies = board.allPieces[1 - c];
+		const Bitboard occ = board.occupied;
+		const int ep = GameState::enPassantTarget;
+		const int push = c == 0 ? -8 : 8;
+		const Bitboard promoRank = c == 0 ? 0xFFULL : 0xFF00000000000000ULL;
+
+		Bitboard bb = board.pieceBitboards[c][0];
+		while (bb)
+		{
+			int sq = PopLSB(bb);
+			Bitboard targets = pawnAttacks[c][sq] & enemies;
+			Bitboard one = 1ULL << (sq + push);
+			// Promotion by a push
+			if ((one & promoRank) && !(one & occ))
+				targets |= one;
+			// En passant
+			if (ep != -1 && ((pawnAttacks[c][sq] >> ep) & 1))
+				targets |= 1ULL << ep;
+
+			while (targets)
+			{
+				int to = PopLSB(targets);
+				if ((1ULL << to) & promoRank)
+				{
+					for (Pieces promo : {Pieces::QUEEN, Pieces::ROOK, Pieces::BISHOP, Pieces::KNIGHT})
+						moves.push_back(EncodeMove(sq, to, (int)promo));
+				}
+				else
+					moves.push_back(EncodeMove(sq, to, (int)Pieces::NONE, to == ep));
+			}
+		}
+
+		for (int t = 1; t < 6; ++t)
+		{
+			bb = board.pieceBitboards[c][t];
+			while (bb)
+			{
+				int sq = PopLSB(bb);
+				Bitboard targets = t == 1 ? knightAttacks[sq]
+					: t == 2 ? BishopAttacks(sq, occ)
+					: t == 3 ? RookAttacks(sq, occ)
+					: t == 4 ? BishopAttacks(sq, occ) | RookAttacks(sq, occ)
+					: kingAttacks[sq];
+				targets &= enemies;
+				while (targets)
+					moves.push_back(EncodeMove(sq, PopLSB(targets)));
+			}
+		}
+		return;
+	}
+
 	// Squares a piece of type t would give check from
 	Bitboard checkSquares[6] = {};
 	// Our pieces standing between a slider and enemy king

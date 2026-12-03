@@ -44,7 +44,6 @@ TUNABLE(HistBonusMult, 16, 8, 32);      // History bonus: HistBonusMult * depth^
 TUNABLE(HistBonusMax, 1617, 750, 3000); //    at most HistBonusMax
 TUNABLE(QSDeltaMargin, 196, 100, 400);  // Qsearch delta pruning margin
 
-
 constexpr int INF = std::numeric_limits<int>::max() / 4;
 constexpr int MATE_VAL = 1000000;
 constexpr int NO_EVAL = -99999;
@@ -348,6 +347,37 @@ void Bot::OrderMoves(std::vector<Move>& moves, int ply, bool onlyMVVLVA, Move fi
 	PickMove(moves, scores, 1);
 }
 
+// In check, a move by any piece but the king has to capture the checking piece or step in front
+static Bitboard EvasionSquares(Engine* engine, Color us)
+{
+	const BitboardBoard& b = engine->GetBitboardBoard();
+	const int c = IsWhite(us) ? 0 : 1;
+	const Bitboard* them = b.pieceBitboards[c ^ 1];
+	const int ks = engine->GetKingPosition(us);
+	Bitboard checkers = (Movegen::RookAttacks(ks, b.occupied) & (them[3] | them[4]))
+		| (Movegen::BishopAttacks(ks, b.occupied) & (them[2] | them[4]))
+		| (Movegen::GetKnightAttacks()[ks] & them[1])
+		| (Movegen::GetPawnAttacks()[c][ks] & them[0]);
+	if (checkers & (checkers - 1))
+		return 0;
+	return checkers | BetweenBB(ks, std::countr_zero(checkers));
+}
+
+// False for a move that can't get the king out of check
+static inline bool CanEvade(Move move, int kingSq, Bitboard evasionSquares)
+{
+	return GetStart(move) == kingSq || ((evasionSquares >> GetEnd(move)) & 1) || IsEnPassant(move);
+}
+
+static void KeepEvasions(std::vector<Move>& moves, int kingSq, Bitboard evasionSquares)
+{
+	size_t n = 0;
+	for (Move m : moves)
+		if (CanEvade(m, kingSq, evasionSquares))
+			moves[n++] = m;
+	moves.resize(n);
+}
+
 // Is a killer or counter move worth trying
 bool Bot::IsRefutation(Move move, const MovePicker& mp)
 {
@@ -373,6 +403,8 @@ Move Bot::NextMove(MovePicker& mp)
 		[[fallthrough]]; // Avoid compiler warning
 	case Stage::GEN_CAPTURES:
 		Movegen::GetAllMoves(captures, us, board, engine, true, true);
+		if (mp.inCheck)
+			KeepEvasions(captures, mp.kingSq, mp.evasionSquares);
 		ScoreMoves(captures, captureScores, mp.ply, false, mp.ttMove);
 		mp.stage = Stage::GOOD_CAPTURES;
 		[[fallthrough]];
@@ -407,6 +439,8 @@ Move Bot::NextMove(MovePicker& mp)
 		if (!mp.skipQuiets)
 		{
 			Movegen::GetQuietMoves(quiets, us, board);
+			if (mp.inCheck)
+				KeepEvasions(quiets, mp.kingSq, mp.evasionSquares);
 			ScoreMoves(quiets, quietScores, mp.ply, false, mp.ttMove);
 		}
 		mp.stage = Stage::QUIETS;
@@ -1041,6 +1075,13 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 	if (ply > 0 && !MoveIsNull(previousMoves[ply]))
 		mp.counter = counterMoves[(int)movingColor][GetStart(previousMoves[ply])][GetEnd(previousMoves[ply])];
 
+	if (inCheck)
+	{
+		mp.inCheck = true;
+		mp.kingSq = engine->GetKingPosition(movingColor);
+		mp.evasionSquares = EvasionSquares(engine, movingColor);
+	}
+
 	int originalAlpha = alpha;
 	uint32_t bestMove32 = 0;
 	uint8_t flag = TT_ALPHA;
@@ -1099,6 +1140,9 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 
 		ss->move = move;
 		ss->pieceIndex = PieceIndex(engine->GetBoard()[GetStart(move)].GetPiece());
+
+		if (inCheck && !CanEvade(move, mp.kingSq, mp.evasionSquares))
+			continue; // Illegal
 
 		engine->MakeMove(move);
 		tt.Prefetch(engine->GetZobristKey());
@@ -1344,6 +1388,9 @@ int Bot::Qsearch(int alpha, int beta, int ply, int qply)
 	std::vector<Move>& moves = qMoveLists[ply];
 	Movegen::GetAllMoves(moves, movingColor, engine->GetBitboardBoard(), engine,
 		!inCheck, !inCheck && qply >= 2);
+
+	if (inCheck)
+		KeepEvasions(moves, engine->GetKingPosition(movingColor), EvasionSquares(engine, movingColor));
 
 	int* scores = qMoveScores[ply];
 	ScoreMoves(moves, scores, ply, true, ttMove);
