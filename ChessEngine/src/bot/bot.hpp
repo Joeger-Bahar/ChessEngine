@@ -91,7 +91,7 @@ private:
 
 	TranspositionTable& tt = SharedTT(); // Singleton table
 	// [color][pieces][start square][end square]
-	int historyHeuristic[2][NUM_PIECES][64][64] = { 0 };
+	int historyHeuristic[2][NUM_PIECES][64][64] = { { { { 0 } } } };
 	Engine* engine;
 	Color botColor;
 	

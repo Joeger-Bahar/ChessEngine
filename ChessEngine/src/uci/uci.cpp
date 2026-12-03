@@ -187,6 +187,14 @@ void Uci::HandleGo(std::istringstream& iss)
         timeForMove = 1000; // default 1 second
     }
 
+    extern long long nodeLimit;
+    nodeLimit = nodes > 0 ? nodes : 0;
+    if (nodes > 0)
+    {
+        timeForMove = 1000000000;
+        softTime = -1;
+    }
+
     bot->SetColor(us);
     bot->SetSearchStartCallback([this, us]() { StartHelpers(us); });
     Move bestMove = bot->GetMoveUCI(timeForMove, softTime);

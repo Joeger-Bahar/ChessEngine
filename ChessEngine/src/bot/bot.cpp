@@ -170,6 +170,7 @@ bool Bot::SEE(Move move, int threshold)
 }
 
 static Tablebase tb("res/syzygy/");
+long long nodeLimit = 0; // For "go nodes". Stop after this many nodes
 
 // Shared by search threads
 static std::atomic<bool> helpersStop{ false }; // Set to true when search is done
@@ -866,6 +867,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 				return alpha;
 			}
 		}
+		if (nodeLimit > 0 && nodesSearched >= nodeLimit) { quitEarly = true; return alpha; }
 		auto elapsed = duration_cast<milliseconds>(steady_clock::now() - startTime).count();
 		if (timePerTurn >= 0 && elapsed >= timePerTurn) // Negative = no limit ("go infinite")
 		{
@@ -1337,6 +1339,7 @@ int Bot::Qsearch(int alpha, int beta, int ply, int qply)
 				return alpha;
 			}
 		}
+		if (nodeLimit > 0 && nodesSearched >= nodeLimit) { quitEarly = true; return alpha; }
 		auto elapsed = duration_cast<milliseconds>(steady_clock::now() - startTime).count();
 		if (timePerTurn >= 0 && elapsed >= timePerTurn)
 		{
