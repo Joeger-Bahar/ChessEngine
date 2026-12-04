@@ -27,6 +27,9 @@ struct SearchStackEntry
 	bool inCheck = false;
 	bool nullMove = false;
 	int doubleExtensions = 0; // Double extensions on the path to this node
+	int moveCount = 0; // Legal moves made so far in this node
+	Pieces captured = Pieces::NONE;
+	int statScore = 0; // History score of the quiet move made from this node
 };
 
 enum class Stage : uint8_t
@@ -77,7 +80,7 @@ public:
 private:
 	bool SEE(Move move, int threshold);
 
-	int Search(int depth, int ply, int alpha, int beta);
+	int Search(int depth, int ply, int alpha, int beta, bool cutNode);
 	int Qsearch(int alpha, int beta, int ply, int qply = 0);
 	void ScoreMoves(const std::vector<Move>& moves, int* scores, int ply, bool onlyMVVLVA, Move ttMove = Move());
 	void OrderMoves(std::vector<Move>& moves, int ply, bool onlyMVVLVA, Move firstMove = Move());
@@ -114,6 +117,9 @@ private:
 	// Capture history [moving piece][to square][captured piece type]
 	int captureHistory[12][64][6] = {};
 	int& CaptureHistoryEntry(Move move);
+
+	// Stockfish 11 feature. Updates the continuation histories of the move made at node ss
+	void UpdateContinuation(SearchStackEntry* ss, int piece, int to, int bonus);
 
 	// Start time of the search, used for time control
 	std::chrono::time_point<std::chrono::steady_clock> startTime;

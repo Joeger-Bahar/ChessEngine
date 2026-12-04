@@ -40,9 +40,17 @@ TUNABLE(SEEQuietMult, 28, 15, 60);      // SEE pruning of quiet moves: threshhol
 TUNABLE(SEEQuietDepth, 6, 3, 10);
 TUNABLE(SEECaptureMult, 95, 50, 200);  // SEE pruning of captures: threshold -SEECaptureMult * depth
 TUNABLE(SEECaptureDepth, 6, 3, 10);
-TUNABLE(HistBonusMult, 16, 8, 32);      // History bonus: HistBonusMult * depth^2 + 64 * depth - 64
-TUNABLE(HistBonusMax, 1617, 750, 3000); //    at most HistBonusMax
-TUNABLE(QSDeltaMargin, 196, 100, 400);  // Qsearch delta pruning margin
+TUNABLE(HistBonusMult, 16, 8, 32);			  // History bonus: HistBonusMult * depth^2 + 64 * depth - 64
+TUNABLE(HistBonusMax, 1617, 750, 3000);		  //    at most HistBonusMax
+TUNABLE(QSDeltaMargin, 196, 100, 400);		  // Qsearch delta pruning margin
+TUNABLE(NMPStaticMult, 16, 6, 32);            // Null move only when staticEval >= beta - NMPStaticMult * depth
+TUNABLE(NMPStaticBase, 146, 50, 300);		  //    + NMPStaticBase - NMPStaticImp * improving
+TUNABLE(NMPStaticImp, 15, 0, 50);
+TUNABLE(FutilityHistMax, 12000, 4000, 24000); // Futility pruning spares quiet moves with more history than this
+TUNABLE(CounterPruneDepth, 4, 2, 7);          // Countermove pruning below this lmrDepth
+TUNABLE(StatEvalDiv, 512, 128, 2048);         // A new static eval -= the opponent's statScore / StatEvalDiv
+TUNABLE(OppMoveCount, 14, 6, 30);             // One less reduction when the opponent tried more moves than this
+TUNABLE(CaptureLMRDepth, 8, 4, 14);           // Reduced captures get one more below this depth
 
 constexpr int INF = std::numeric_limits<int>::max() / 4;
 constexpr int MATE_VAL = 1000000;
@@ -226,6 +234,12 @@ int PieceValue(Piece piece)
 	}
 }
 
+// The piece type a move captures, before it's made
+static Pieces CapturedBy(Engine* engine, Move move)
+{
+	return IsEnPassant(move) ? Pieces::PAWN : engine->GetBoard()[GetEnd(move)].GetPiece().GetType();
+}
+
 // Move ordering scores
 const int captureBonus = 1000000;
 const int killerBonus = 100000;
@@ -248,6 +262,9 @@ void Bot::ScoreMoves(const std::vector<Move>& moves, int* scores, int ply, bool 
 	SearchStackEntry* ss = &searchStack[ply + 4];
 	int16_t* cont1 = nullptr;
 	int16_t* cont2 = nullptr;
+	int16_t* cont4 = nullptr;
+	if ((ss - 4)->pieceIndex >= 0)
+		cont4 = &contHistory[((ss - 4)->pieceIndex * 64 + GetEnd((ss - 4)->move)) * 768];
 	if ((ss - 1)->pieceIndex >= 0)
 		cont1 = &contHistory[((ss - 1)->pieceIndex * 64 + GetEnd((ss - 1)->move)) * 768];
 	if ((ss - 2)->pieceIndex >= 0)
@@ -261,7 +278,7 @@ void Bot::ScoreMoves(const std::vector<Move>& moves, int* scores, int ply, bool 
 			scores[i] = ttMoveScore;
 			continue;
 		}
-		
+
 		Piece moved = board[GetStart(move)].GetPiece();
 		Piece captured = IsEnPassant(move) ? Piece(Pieces::PAWN, Opponent(us)) : board[GetEnd(move)].GetPiece();
 		int promotion = GetPromotion(move);
@@ -278,16 +295,17 @@ void Bot::ScoreMoves(const std::vector<Move>& moves, int* scores, int ply, bool 
 		}
 
 		if (promotionBonus > 0) { scores[i] = captureBonus - 1 + promotionBonus; continue; }
-		if (onlyMVVLVA)			{ scores[i] = 0;				 continue; }
-		if (move == killer1)	{ scores[i] = killerBonus;		 continue; }
-		if (move == killer2)	{ scores[i] = killerBonus - 100; continue; }
-		if (move == counter)	{ scores[i] = killerBonus - 200; continue; } // Slightly below killer moves
+		if (onlyMVVLVA) { scores[i] = 0;				 continue; }
+		if (move == killer1) { scores[i] = killerBonus;		 continue; }
+		if (move == killer2) { scores[i] = killerBonus - 100; continue; }
+		if (move == counter) { scores[i] = killerBonus - 200; continue; } // Slightly below killer moves
 
 		int score = historyHeuristic[(int)us][(int)moved.GetType() - 1][GetStart(move)][GetEnd(move)];
 
 		int current = PieceIndex(moved) * 64 + GetEnd(move);
 		if (cont1) score += cont1[current];
 		if (cont2) score += cont2[current];
+		if (cont4) score += cont4[current];
 		scores[i] = score;
 	}
 }
@@ -483,6 +501,21 @@ int& Bot::CaptureHistoryEntry(Move move)
 	Piece movingPiece = engine->GetBoard()[GetStart(move)].GetPiece();
 	int capturedPiece = IsEnPassant(move) ? (int)Pieces::PAWN : (int)engine->GetBoard()[GetEnd(move)].GetPiece().GetType();
 	return captureHistory[PieceIndex(movingPiece)][GetEnd(move)][capturedPiece - 1];
+}
+
+void Bot::UpdateContinuation(SearchStackEntry* ss, int piece, int to, int bonus)
+{
+	for (int back : { 1, 2, 4 })
+	{
+		SearchStackEntry* prev = ss - back;
+		if (prev->pieceIndex >= 0)
+			UpdateHistory(contHistory[(prev->pieceIndex * 64 + GetEnd(prev->move)) * 768 + piece * 64 + to], bonus);
+	}
+}
+
+static int HistoryBonus(int depth)
+{
+	return std::min(HistBonusMult * depth * depth + 64 * depth - 64, HistBonusMax);
 }
 
 void Bot::SetColor(Color color)
@@ -709,6 +742,7 @@ Move Bot::GetMove()
 			{
 				searchStack[4].move = move;
 				searchStack[4].pieceIndex = PieceIndex(engine->GetBoard()[GetStart(move)].GetPiece());
+				searchStack[4].captured = CapturedBy(engine, move);
 
 				engine->MakeMove(move);
 
@@ -716,19 +750,20 @@ Move Bot::GetMove()
 
 				foundLegal = true;
 				++moveCount;
+				searchStack[4].moveCount = moveCount;
 				previousMoves[1] = move;
 
 				// PVS, assuming good move ordering
 				int score;
 				if (moveCount == 1)
 				{
-					score = -Search(depth - 1, 1, -beta, -alpha);
+					score = -Search(depth - 1, 1, -beta, -alpha, false);
 				}
 				else
 				{
-					score = -Search(depth - 1, 1, -alpha - 1, -alpha);
+					score = -Search(depth - 1, 1, -alpha - 1, -alpha, true);
 					if (!quitEarly && score > alpha && score < beta) // Move was good, full research
-						score = -Search(depth - 1, 1, -beta, -alpha);
+						score = -Search(depth - 1, 1, -beta, -alpha, false);
 				}
 
 				engine->UndoMove();
@@ -853,7 +888,7 @@ Move Bot::GetMove()
 		throw "Move was null\n";
 }
 
-int Bot::Search(int depth, int ply, int alpha, int beta)
+int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 {
 	if (ply >= MAX_PLY - 1) // Per-ply buffers end at MAX_PLY
 		return Eval(GameState::currentPlayer, engine);
@@ -886,6 +921,8 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 	SearchStackEntry* ss = &searchStack[ply + 4];
 
 	bool followingNullMove = (ss - 1)->nullMove; // Used for this search only
+	ss->moveCount = 0;
+	(ss + 2)->statScore = 0;
 	bool pvNode = (beta - alpha) > 1;
 	bool inCheck = engine->InCheck(movingColor);
 
@@ -902,7 +939,39 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 	ss->doubleExtensions = (ss - 1)->doubleExtensions;
 	int ttEval = NO_EVAL;
 	if (tt.ttProbe(key, depth, alpha, beta, ttScore, ttMove, &ttEval) && !pvNode && !excluded)
-		return ScoreFromTT(ttScore, ply);
+	{
+		int score = ScoreFromTT(ttScore, ply);
+
+		// Stockfish 11: the TT move gets the history update a real cutoff would've given it
+		Piece p = engine->GetBoard()[GetStart(ttMove)].GetPiece();
+		if (ttMove && p.GetType() != Pieces::NONE && p.GetColor() == movingColor)
+		{
+			bool quiet = !MoveIsCapture(ttMove, engine->GetBitboardBoard()) && GetPromotion(ttMove) == (int)Pieces::NONE;
+			int& history = historyHeuristic[(int)p.GetColor()][(int)p.GetType() - 1][GetStart(ttMove)][GetEnd(ttMove)];
+			if (score >= beta)
+			{
+				if (quiet)
+				{
+					if (killerMoves[ply][0] != ttMove)
+					{
+						killerMoves[ply][1] = killerMoves[ply][0];
+						killerMoves[ply][0] = ttMove;
+					}
+					UpdateHistory(history, HistoryBonus(depth));
+					UpdateContinuation(ss, PieceIndex(p), GetEnd(ttMove), HistoryBonus(depth));
+				}
+				// The opponent's quiet move was one of its first two tries and it got refuted
+				if ((ss - 1)->moveCount <= 2 && (ss - 1)->pieceIndex >= 0 && (ss - 1)->captured == Pieces::NONE)
+					UpdateContinuation(ss - 1, (ss - 1)->pieceIndex, GetEnd((ss - 1)->move), -HistoryBonus(depth + 1));
+			}
+			else if (quiet)
+			{
+				UpdateHistory(history, -HistoryBonus(depth));
+				UpdateContinuation(ss, PieceIndex(p), GetEnd(ttMove), -HistoryBonus(depth));
+			}
+		}
+		return score;
+	}
 
 	// Check if the tablebase knows the exact result of this position
 	static const int tbPieces = tb.MaxPieces();
@@ -925,7 +994,9 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		}
 	}
 
-	int staticEval = inCheck ? NO_EVAL : (ttEval != NO_EVAL ? ttEval : Eval(movingColor, engine));
+	// Stockfish 11: a new eval goes down a little when the opponents last move had a good history
+	int staticEval = inCheck ? NO_EVAL : (ttEval != NO_EVAL ? ttEval
+		: Eval(movingColor, engine) - (followingNullMove ? 0 : (ss - 1)->statScore / StatEvalDiv));
 	ss->staticEval = staticEval;
 
 	// When the 
@@ -941,7 +1012,15 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 				refinedEval = ttValue;
 		}
 	}
-	
+
+	// Stockfish 11: the position is on the PV now or was earlier
+	bool ttPv = pvNode;
+	if (!ttPv)
+	{
+		TTEntry pvEntry;
+		ttPv = tt.ttLookup(key, pvEntry) && pvEntry.pv;
+	}
+
 	// If the eval has improved since our last term. Used for more aggressive pruning
 	bool improving = false;
 	if (!inCheck)
@@ -980,7 +1059,8 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		board.pieceBitboards[c][(int)Pieces::ROOK - 1] |
 		board.pieceBitboards[c][(int)Pieces::QUEEN - 1]) != 0;
 
-	if (depth >= 3 && !pvNode && !inCheck && !excluded && hasNonPawn && refinedEval >= beta && !(ss - 1)->nullMove)
+	if (!pvNode && !inCheck && !excluded && hasNonPawn && refinedEval >= beta && !(ss - 1)->nullMove
+		&& refinedEval >= staticEval && staticEval >= beta - NMPStaticMult * depth + NMPStaticBase - NMPStaticImp * improving) // Stockfish 11
 	{
 		// Adaptive reduction
 		int reduction = NMPBase + depth / NMPDepthDiv + std::min((refinedEval - beta) / NMPEvalDiv, 2);
@@ -988,11 +1068,12 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		ss->nullMove = true;
 		ss->move = 0;
 		ss->pieceIndex = -1;
+		ss->captured = Pieces::NONE;
 
 		engine->MakeNullMove();
 		tt.Prefetch(engine->GetZobristKey());
 		previousMoves[ply + 1] = Move();
-		int nullScore = -Search(depth - reduction, ply + 1, -beta, -beta + 1);
+		int nullScore = -Search(depth - reduction, ply + 1, -beta, -beta + 1, !cutNode);
 		engine->UndoNullMove();
 
 		ss->nullMove = false;
@@ -1025,6 +1106,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 
 				ss->move = move;
 				ss->pieceIndex = PieceIndex(engine->GetBoard()[GetStart(move)].GetPiece());
+				ss->captured = CapturedBy(engine, move);
 
 				engine->MakeMove(move);
 				tt.Prefetch(engine->GetZobristKey());
@@ -1039,7 +1121,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 				// Cheap qsearch, and confirm with shallow search if it passes
 				int score = -Qsearch(-probCutBeta, -probCutBeta + 1, ply + 1);
 				if (!quitEarly && score >= probCutBeta)
-					score = -Search(depth - 4, ply + 1, -probCutBeta, -probCutBeta + 1);
+					score = -Search(depth - 4, ply + 1, -probCutBeta, -probCutBeta + 1, !cutNode);
 				engine->UndoMove();
 
 				if (quitEarly) return alpha;
@@ -1070,7 +1152,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		int singularDepth = (depth - 1) / 2;
 
 		ss->excludedMove = ttMove;
-		int score = Search(singularDepth, ply, singularBeta - 1, singularBeta);
+		int score = Search(singularDepth, ply, singularBeta - 1, singularBeta, cutNode);
 		ss->excludedMove = 0;
 		if (quitEarly) return alpha;
 
@@ -1124,6 +1206,21 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 	// For lmp
 	int lmpLimit = (LMPBase + depth * depth) / (improving ? 1 : 2);
 
+	// Stockfish 11: when the TT move is a capture, quiet moves are less likely to be good
+	bool ttCapture = ttMove && (MoveIsCapture(ttMove, engine->GetBitboardBoard()) || GetPromotion(ttMove) != (int)Pieces::NONE);
+
+	// Stockfish 11: when the opponent's move captured a minor/major piece and at most two rooks worth of mat
+	// are left, every move here gets a ply more
+	bool lastCaptureExtension = false;
+	if ((int)(ss - 1)->captured > (int)Pieces::PAWN)
+	{
+		int pieceMaterial = 0; // Stockfish's middlegame values: knight 781, bishop 825, rook 1276, queen 2538
+		for (int c = 0; c < 2; ++c)
+			pieceMaterial += 781 * std::popcount(board.pieceBitboards[c][1]) + 825 * std::popcount(board.pieceBitboards[c][2])
+			+ 1276 * std::popcount(board.pieceBitboards[c][3]) + 2538 * std::popcount(board.pieceBitboards[c][4]);
+		lastCaptureExtension = pieceMaterial <= 2 * 1276;
+	}
+
 	// Loop through moves
 	for (Move move = NextMove(mp); !MoveIsNull(move); move = NextMove(mp))
 	{
@@ -1136,14 +1233,26 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		bool isQuiet = !captureMove && GetPromotion(move) == (int)Pieces::NONE;
 
 		// Late move pruning
-		if (!pvNode && !inCheck && isQuiet && bestEval > -(MATE_VAL - MAX_PLY) && !engine->GivesCheck(move))
+		if (ply > 0 && !inCheck && isQuiet && bestEval > -(MATE_VAL - MAX_PLY) && !engine->GivesCheck(move))
 		{
 			if (depth <= LMPDepth && moveCount >= lmpLimit) { mp.skipQuiets = true; continue; }
 
 			// Futility pruning: even a good quiet move can't lift the static eval up to alpha
 			int lmrDepth = std::max(0, depth - 1 - lmrTable[std::min(depth, 63)][std::min(moveCount + 1, 63)]);
+
+			// Stockfish 11: this move's continuation histories after the opponent's last move and your last move
+			int piece = PieceIndex(engine->GetBoard()[GetStart(move)].GetPiece());
+			int to = GetEnd(move);
+			int cont1 = (ss - 1)->pieceIndex >= 0 ? contHistory[((ss - 1)->pieceIndex * 64 + GetEnd((ss - 1)->move)) * 768 + piece * 64 + to] : 0;
+			int cont2 = (ss - 2)->pieceIndex >= 0 ? contHistory[((ss - 2)->pieceIndex * 64 + GetEnd((ss - 2)->move)) * 768 + piece * 64 + to] : 0;
+
+			// Stockfish 11 countermove based pruning: both say the move is bad
+			if (lmrDepth < CounterPruneDepth && (ss - 1)->pieceIndex >= 0 && (ss - 2)->pieceIndex >= 0 && cont1 < 0 && cont2 < 0)
+				continue;
+
 			int futilityValue = staticEval + FutilityBase + FutilityMult * lmrDepth;
-			if (lmrDepth <= FutilityDepth && futilityValue <= alpha)
+			if (lmrDepth <= FutilityDepth && futilityValue <= alpha && historyHeuristic[piece / 6][piece % 6][GetStart(move)][to] + cont1 + cont2 < FutilityHistMax) // Stockfish 11
+
 			{
 				bestEval = std::max(bestEval, futilityValue);
 				mp.skipQuiets = true;
@@ -1156,12 +1265,32 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		}
 
 		// SEE pruning captures. Skip captures that lose a lot of material
-		if (!pvNode && !inCheck && !isQuiet && depth <= SEECaptureDepth && bestEval > -(MATE_VAL - MAX_PLY)
+		if (ply > 0 && !inCheck && !isQuiet && depth <= SEECaptureDepth && bestEval > -(MATE_VAL - MAX_PLY)
 			&& !SEE(move, -SEECaptureMult * depth))
 			continue;
 
+		// Stockfish 11 extentions: the last captures, castling, and the killer pushing a passed pawn to its 6th or 7th rank
+		bool goodMovePushExtension = lastCaptureExtension || IsCastle(move);
+		if (!goodMovePushExtension && move == killerMoves[ply][0] && engine->GetBoard()[GetStart(move)].GetPiece().GetType() == Pieces::PAWN)
+		{
+			int to = GetEnd(move);
+			int row = to / 8;
+			int col = to % 8;
+			bool white = movingColor == Color::WHITE;
+			if (white ? row <= 2 : row >= 5)
+			{
+				// Passed pawn
+				Bitboard files = 0x0101010101010101ULL << col;
+				if (col > 0) files |= 0x0101010101010101ULL << (col - 1);
+				if (col < 7) files |= 0x0101010101010101ULL << (col + 1);
+				Bitboard ahead = white ? ((1ULL << (row * 8)) - 1) : ~((1ULL << ((row + 1) * 8)) - 1);
+				goodMovePushExtension = !(files & ahead & board.pieceBitboards[white ? 1 : 0][0]);
+			}
+		}
+
 		ss->move = move;
 		ss->pieceIndex = PieceIndex(engine->GetBoard()[GetStart(move)].GetPiece());
+		ss->captured = CapturedBy(engine, move);
 
 		if (inCheck && !CanEvade(move, mp.kingSq, mp.evasionSquares))
 			continue; // Illegal
@@ -1177,14 +1306,17 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		}
 
 		++moveCount;
+		ss->moveCount = moveCount;
 		bool opponentInCheck = engine->InCheck(Opponent(movingColor));
 		foundLegal = true;
 
 		int eval;
 
 		int newDepth = depth - 1 - iirReduction;
-		if (move == ttMove)
+		if (move == ttMove && singularExtension)
 			newDepth += singularExtension;
+		else if (goodMovePushExtension)
+			newDepth += 1;
 		ss->doubleExtensions = (ss - 1)->doubleExtensions + (move == ttMove &&
 			singularExtension == 2 ? 1 : 0);
 
@@ -1192,28 +1324,61 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 
 		// Reduce later moves more because we assume they are worse from move ordering
 		int reduction = 0;
-		if (moveCount > (pvNode ? 2 : 1) && depth >= 3 && !inCheck &&
-			!captureMove && GetPromotion(move) == (int)Pieces::NONE)
+		bool lmr = false; // This move gets a reduced search because its a cut node
+		if (!isQuiet && moveCount > 1 && depth >= 3 && (moveCount >= lmpLimit
+			|| (staticEval != NO_EVAL && staticEval + PieceValue(Piece(ss->captured)) <= alpha)))
 		{
+			// Stockfish 11: a late capture, or one that can't get the score up to alpha
+			lmr = true;
+			reduction = lmrTable[std::min(depth, 63)][std::min(moveCount, 63)];
+			if (!pvNode)         reduction++;
+			if (!improving)      reduction++;
+			if (depth < CaptureLMRDepth && moveCount > 2) reduction++;
+			reduction = std::clamp(reduction, 0, newDepth - 1);
+		}
+		else if (moveCount > 1 && depth >= 3 && isQuiet) // Stockfish 11: from the second move, in check too
+		{
+			lmr = true;
 			// Get fine tuned adjustment
 			reduction = lmrTable[std::min(depth, 63)][std::min(moveCount, 63)];
 
 			// Tuned adjustments
-			if (!pvNode)         reduction++;
-			if (!improving)		 reduction++;
-			if (opponentInCheck) reduction--;
-			if (isKillerMove)    reduction--;
+			if (!ttPv)					  reduction++;
+			if (!improving)				  reduction++;
+			if (opponentInCheck)		  reduction--;
+			if (isKillerMove)			  reduction--;
+			if ((ss - 1)->moveCount > OppMoveCount) reduction--; // The opponent had to try many moves to get here
+			if (ttCapture)				  reduction++;
+			if (singularExtension > 0)	  reduction -= 2; // TT move is singular
+
+
+			// Stockfish 11: two more at a cut node. Otherwise two less for a move that takes a piece out of
+			// a capture. Moving back would lose material
+			if (cutNode)
+				reduction += 2;
+			else if (engine->GetBoard()[GetEnd(move)].GetPiece().GetType() != Pieces::PAWN
+				&& !SEE(EncodeMove(GetEnd(move), GetStart(move)), 0))
+				reduction -= 2;
 
 			// Reduce moves that have often caused cutoffs less
 			int piece = ss->pieceIndex;
 			int to = GetEnd(move);
 			int history = historyHeuristic[piece / 6][piece % 6][GetStart(move)][to];
-			for (int back = 1; back <= 2; ++back)
+			for (int back : { 1, 2, 4 })
 			{
 				SearchStackEntry* prev = ss - back;
 				if (prev->pieceIndex >= 0)
 					history += contHistory[(prev->pieceIndex * 64 + GetEnd(prev->move)) * 768 + piece * 64 + to];
 			}
+
+			// Stockfish 11: one less when this move's history is fine and the opponent's was bad
+			// and vice versa
+			ss->statScore = history;
+			if (ss->statScore >= -102 && (ss - 1)->statScore < -114)
+				reduction--;
+			else if ((ss - 1)->statScore >= -116 && ss->statScore < -154)
+				reduction++;
+
 			reduction -= history / LMRHistoryDiv;
 
 			// Stop from jumping into qsearch
@@ -1224,19 +1389,19 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		// (alpha, alpha + 1), so the re-search condition can never be true there.
 		if (moveCount == 1)
 		{
-			eval = -Search(newDepth, ply + 1, -beta, -alpha);
+			eval = -Search(newDepth, ply + 1, -beta, -alpha, pvNode ? false : !cutNode);
 		}
 		else
 		{
-			eval = -Search(newDepth - reduction, ply + 1, -alpha - 1, -alpha);
+			eval = -Search(newDepth - reduction, ply + 1, -alpha - 1, -alpha, lmr ? true : !cutNode);
 
 			// Research, still null window
 			if (!quitEarly && reduction > 0 && eval > alpha)
-				eval = -Search(newDepth, ply + 1, -alpha - 1, -alpha);
+				eval = -Search(newDepth, ply + 1, -alpha - 1, -alpha, !cutNode);
 
 			// Full PV research
 			if (!quitEarly && eval > alpha && eval < beta)
-				eval = -Search(newDepth, ply + 1, -beta, -alpha);
+				eval = -Search(newDepth, ply + 1, -beta, -alpha, false);
 		}
 
 		engine->UndoMove();
@@ -1252,7 +1417,12 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		alpha = std::max(alpha, eval);
 		if (alpha >= beta)
 		{
-			int bonus = std::min(HistBonusMult * depth * depth + 64 * depth - 64, HistBonusMax);
+			int bonus = HistoryBonus(depth);
+
+			// Stockfish 11: the opponent's quiet first move got refuted
+			if (((ss - 1)->moveCount == 1 || (ply > 0 && (ss - 1)->move == killerMoves[ply - 1][0]))
+				&& (ss - 1)->pieceIndex >= 0 && (ss - 1)->captured == Pieces::NONE)
+				UpdateContinuation(ss - 1, (ss - 1)->pieceIndex, GetEnd((ss - 1)->move), -HistoryBonus(depth + 1));
 
 			// Capture history, reward a capture that cut off, and penalize the cutoff move
 			if (captureMove)
@@ -1294,20 +1464,14 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 				}
 
 				// Continuation history: reward the cutoff move, penalise the quiet moves tried before it
-				auto updateCont = [&](Move m, int b)
-					{
-						int current = PieceIndex(engine->GetBoard()[GetStart(m)].GetPiece()) * 64 + GetEnd(m);
-						for (int back = 1; back <= 2; ++back)
-						{
-							SearchStackEntry* prev = ss - back;
-							if (prev->pieceIndex >= 0)
-								UpdateHistory(contHistory[(prev->pieceIndex * 64 + GetEnd(prev->move)) * 768 + current], b);
-						}
-					};
-				updateCont(move, bonus);
+				UpdateContinuation(ss, PieceIndex(movingPiece), to, bonus);
 				for (int i = 0; i < quietCount; ++i)
-					updateCont(quietsTried[i], -bonus);
+				{
+					Move q = quietsTried[i];
+					UpdateContinuation(ss, PieceIndex(engine->GetBoard()[GetStart(q)].GetPiece()), GetEnd(q), -bonus);
+				}
 			}
+			ss->statScore = 0;
 			break;
 		}
 
@@ -1330,6 +1494,11 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		else bestEval = 0; // Stalemate
 	}
 
+	// Stockfish 11: every move failed low, so the opponent's quiet move that led here was good
+	if (foundLegal && !excluded && bestEval <= originalAlpha && (depth >= 3 || pvNode)
+		&& (ss - 1)->pieceIndex >= 0 && (ss - 1)->captured == Pieces::NONE)
+		UpdateContinuation(ss - 1, (ss - 1)->pieceIndex, GetEnd((ss - 1)->move), HistoryBonus(depth));
+
 	// Update TT
 	int bestScore = bestEval;
 	if (bestScore <= originalAlpha) flag = TT_ALPHA;
@@ -1337,7 +1506,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 	else flag = TT_EXACT;
 
 	if (!excluded)
-		tt.ttStore(key, depth - iirReduction, ScoreToTT(bestScore, ply), bestMove32, flag, staticEval);
+		tt.ttStore(key, depth - iirReduction, ScoreToTT(bestScore, ply), bestMove32, flag | (ttPv ? TT_PV : 0), staticEval);
 
 	return bestScore;
 }
@@ -1382,12 +1551,12 @@ int Bot::Qsearch(int alpha, int beta, int ply, int qply)
 
 	int standPat = -INF;
 	auto storeTT = [&](int score, uint8_t flag, Move move)
-	{
-		TTEntry existing;
-		if (tt.ttLookup(key, existing) && existing.depth > 0)
-			return;
-		tt.ttStore(key, 0, ScoreToTT(score, ply), move, flag, standPat == -INF ? NO_EVAL : standPat);
-	};
+		{
+			TTEntry existing;
+			if (tt.ttLookup(key, existing) && existing.depth > 0)
+				return;
+			tt.ttStore(key, 0, ScoreToTT(score, ply), move, flag, standPat == -INF ? NO_EVAL : standPat);
+		};
 
 	const int originalAlpha = alpha;
 	Move bestMove = Move();

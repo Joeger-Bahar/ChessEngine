@@ -8,6 +8,7 @@
 #include "move.hpp"
 
 enum TTFlag : uint8_t { TT_UNKNOWN = 0, TT_EXACT = 1, TT_ALPHA = 2, TT_BETA = 3 };
+constexpr uint8_t TT_PV = 4; // OR it into the flag when storing. Means the position is or was on the PV
 
 constexpr int TT_NO_EVAL = -99999;
 
@@ -20,6 +21,7 @@ struct TTEntry
     int16_t depth;    // ply or depth
     uint8_t flag;     // TTFlag
     uint8_t age;      // for simple replacement scheme
+    bool pv;          // Is or was on the PV
 };
 
 // One entry as 3 64 bit words.

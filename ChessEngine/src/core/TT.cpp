@@ -31,7 +31,8 @@ namespace
         out.eval = (int32_t)(uint32_t)(d1 >> 32);
         out.move32 = (uint32_t)d2;
         out.depth = (int16_t)(uint16_t)(d2 >> 32);
-        out.flag = (uint8_t)(d2 >> 48);
+        out.flag = (uint8_t)(d2 >> 48) & 3;
+        out.pv = ((d2 >> 48) & TT_PV) != 0;
         out.age = (uint8_t)(d2 >> 56);
     }
 
