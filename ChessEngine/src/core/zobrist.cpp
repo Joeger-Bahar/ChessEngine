@@ -18,6 +18,14 @@ void Zobrist::init()
     castling[2] = Random64[770]; // BK
     castling[3] = Random64[771]; // BQ
 
+    for (int m = 0; m < 16; ++m)
+    {
+        castlingRights[m] = 0;
+        for (int i = 0; i < 4; ++i)
+            if (m & (1 << i))
+                castlingRights[m] ^= castling[i];
+    }
+
     for (int f = 0; f < 8; ++f)
         enPassantFile[f] = Random64[772 + f];
 

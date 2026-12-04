@@ -190,6 +190,8 @@ struct EvalInfo
 	Bitboard pawnAttackSpan[2]; // Every square the color's pawns could ever attack
 	Bitboard passed[2];
 	Bitboard pinned[2]; // Our pieces pinned to the king
+	Bitboard pawnAttacks[2]; // Sqaures the colors pawns attack
+	Bitboard pawnDoubleAttacks[2]; // Squares two of its pawns attack
 
 	int attackersCount[2]; // Pieces of this color attacking the enemy king
 	int attackerTypes[2][4]; // by type: knight, bishop, rook, queen
@@ -337,14 +339,14 @@ void Init(EvalInfo& info, int us)
 	const int them = us ^ 1;
 	const Bitboard occ = info.board->occupied;
 
-	Bitboard pawnAttacks = PawnAttacksBB(us, info.pawns[us]);
+	Bitboard pawnAttacks = info.pawnAttacks[us];
 	Bitboard kingAttacks = Movegen::GetKingAttacks()[info.kingSq[us]];
 	for (int i = 0; i < 7; ++i)
 		info.attacked[us][i] = 0;
 	info.attacked[us][1 + PAWN] = pawnAttacks;
 	info.attacked[us][1 + KING] = kingAttacks;
 	info.attacked[us][0] = pawnAttacks | kingAttacks;
-	info.attacked2[us] = (pawnAttacks & kingAttacks) | PawnDoubleAttacksBB(us, info.pawns[us]);
+	info.attacked2[us] = (pawnAttacks & kingAttacks) | info.pawnDoubleAttacks[us];
 
 	// Mobility counts squares that are worth going to
 	Bitboard lowRanks = RelRankBB(us, 1) | RelRankBB(us, 2);
@@ -365,20 +367,23 @@ void Init(EvalInfo& info, int us)
 
 	info.mobilityArea[us] = ~(stuckPawns |
 		PiecesOf(info, us, KING) | PiecesOf(info, us, QUEEN) |
-		info.pinned[us] | PawnAttacksBB(them, info.pawns[them]));
+		info.pinned[us] | info.pawnAttacks[them]);
 
 	// King ring, 3x3 box around king
 	int ringSq = std::clamp(Row(ks), 1, 6) * 8 + std::clamp(Col(ks), 1, 6);
-	info.kingRing[us] = (Movegen::GetKingAttacks()[ringSq] | (1ULL << ringSq)) & ~PawnDoubleAttacksBB(us, info.pawns[us]);
+	info.kingRing[us] = (Movegen::GetKingAttacks()[ringSq] | (1ULL << ringSq)) & ~info.pawnDoubleAttacks[us];
 
 	// Enemy pawns attacking our king ring count as attackers
-	info.attackersCount[them] = Count(info.kingRing[us] & PawnAttacksBB(them, info.pawns[them]));
+	info.attackersCount[them] = Count(info.kingRing[us] & info.pawnAttacks[them]);
 	info.kingAttacksCount[them] = 0;
 	for (int i = 0; i < 4; ++i)
 		info.attackerTypes[them][i] = 0;
 }
 
-S EvalPieces(EvalInfo& info, int us)
+// One piece type per call. Type is a template so the compiler makes a separate copy for each type
+// Reduces branching
+template <int type>
+S EvalPiecesOf(EvalInfo& info, int us)
 {
 	const int them = us ^ 1;
 	const BitboardBoard& board = *info.board;
@@ -391,101 +396,107 @@ S EvalPieces(EvalInfo& info, int us)
 	Bitboard outpostRanks = RelRankBB(us, 3) | RelRankBB(us, 4) | RelRankBB(us, 5);
 	Bitboard outposts = outpostRanks & Attacked(info, us, PAWN) & ~info.pawnAttackSpan[them];
 
-	for (int type = KNIGHT; type <= QUEEN; ++type)
+	Bitboard b = PiecesOf(info, us, type);
+	while (b)
 	{
-		Bitboard b = PiecesOf(info, us, type);
-		while (b)
+		int sq = PopLSB(b);
+		Bitboard sqBB = 1ULL << sq;
+
+		Bitboard att;
+		if (type == KNIGHT) att = Movegen::GetKnightAttacks()[sq];
+		else if (type == BISHOP) att = Movegen::BishopAttacks(sq, occ ^ queens); // Sees through queens
+		else if (type == ROOK) att = Movegen::RookAttacks(sq, occ ^ queens ^ PiecesOf(info, us, ROOK));
+		else att = Movegen::RookAttacks(sq, occ) | Movegen::BishopAttacks(sq, occ);
+
+		if (info.pinned[us] & sqBB)
+			att &= T.line[info.kingSq[us]][sq];
+
+		info.attacked2[us] |= info.attacked[us][0] & att;
+		info.attacked[us][1 + type] |= att;
+		info.attacked[us][0] |= att;
+
+		if (att & info.kingRing[them])
 		{
-			int sq = PopLSB(b);
-			Bitboard sqBB = 1ULL << sq;
+			info.attackersCount[us]++;
+			info.attackerTypes[us][type - KNIGHT]++;
+			info.kingAttacksCount[us] += Count(att & Movegen::GetKingAttacks()[info.kingSq[them]]);
+		}
 
-			Bitboard att;
-			if (type == KNIGHT) att = Movegen::GetKnightAttacks()[sq];
-			else if (type == BISHOP) att = Movegen::BishopAttacks(sq, occ ^ queens); // Sees through queens
-			else if (type == ROOK) att = Movegen::RookAttacks(sq, occ ^ queens ^ PiecesOf(info, us, ROOK));
-			else att = Movegen::RookAttacks(sq, occ) | Movegen::BishopAttacks(sq, occ);
+		int mobility = Count(att & info.mobilityArea[us]);
+		if (type == KNIGHT || type == BISHOP)
+		{
+			if (type == KNIGHT) score += MobilityKnight[mobility];
+			else score += MobilityBishop[mobility];
 
-			if (info.pinned[us] & sqBB)
-				att &= T.line[info.kingSq[us]][sq];
-
-			info.attacked2[us] |= info.attacked[us][0] & att;
-			info.attacked[us][1 + type] |= att;
-			info.attacked[us][0] |= att;
-
-			if (att & info.kingRing[them])
+			if (sqBB & outposts)
 			{
-				info.attackersCount[us]++;
-				info.attackerTypes[us][type - KNIGHT]++;
-				info.kingAttacksCount[us] += Count(att & Movegen::GetKingAttacks()[info.kingSq[them]]);
+				if (type == KNIGHT) score += KnightOutpost;
+				else score += BishopOutpost;
 			}
+			else if (type == KNIGHT && (att & outposts & ~info.pieces[us]))
+				score += ReachableOutpost;
 
-			int mobility = Count(att & info.mobilityArea[us]);
-			if (type == KNIGHT || type == BISHOP)
+			// Shielded by a pawn right in front of it
+			if (Down(us, allPawns) & sqBB)
+				score += MinorBehindPawn;
+
+			int kingDist = T.distance[sq][info.kingSq[us]];
+			if (type == KNIGHT) score += KnightKingDistance * kingDist;
+			else score += BishopKingDistance * kingDist;
+
+			if (type == BISHOP)
 			{
-				if (type == KNIGHT) score += MobilityKnight[mobility];
-				else score += MobilityBishop[mobility];
+				// Our pawns on the bishops color = bad
+				Bitboard sameColor = (sqBB & LightSquares) ? LightSquares : ~LightSquares;
+				int n = Count(info.pawns[us] & sameColor);
+				score += BishopPawns * n;
 
-				if (sqBB & outposts)
+				// Controls both center squares of a long diagonal
+				if (Count(Movegen::BishopAttacks(sq, allPawns) & Center) > 1)
 				{
-					if (type == KNIGHT) score += KnightOutpost;
-					else score += BishopOutpost;
+					score += BishopLongDiagonal;
 				}
-				else if (type == KNIGHT && (att & outposts & ~info.pieces[us]))
-					score += ReachableOutpost;
-
-				// Shielded by a pawn right in front of it
-				if (Down(us, allPawns) & sqBB)
-					score += MinorBehindPawn;
-
-				int kingDist = T.distance[sq][info.kingSq[us]];
-				if (type == KNIGHT) score += KnightKingDistance * kingDist;
-				else score += BishopKingDistance * kingDist;
-
-				if (type == BISHOP)
-				{
-					// Our pawns on the bishops color = bad
-					Bitboard sameColor = (sqBB & LightSquares) ? LightSquares : ~LightSquares;
-					int n = Count(info.pawns[us] & sameColor);
-					score += BishopPawns * n;
-
-					// Controls both center squares of a long diagonal
-					if (Count(Movegen::BishopAttacks(sq, allPawns) & Center) > 1)
-					{
-						score += BishopLongDiagonal;
-					}
-				}
-			}
-			else if (type == ROOK)
-			{
-				score += MobilityRook[mobility];
-				Bitboard file = FileBB(Col(sq));
-				if (!(info.pawns[us] & file))
-				{
-					if (!(info.pawns[them] & file)) score += RookOpenFile;
-					else score += RookSemiOpenFile;
-				}
-				if (file & queens) score += RookOnQueenFile;
-
-				// Shut in by own king, which can't castle
-				if (mobility <= 3)
-				{
-					int kingFile = Col(info.kingSq[us]);
-					if ((kingFile < 4) == (Col(sq) < kingFile))
-					{
-						bool canCastle = us == WHITE
-							? (GameState::whiteCastlingRights[0] || GameState::whiteCastlingRights[1])
-							: (GameState::blackCastlingRights[0] || GameState::blackCastlingRights[1]);
-						int n = canCastle ? 1 : 2;
-						score += TrappedRook * n;
-					}
-				}
-			}
-			else
-			{
-				score += MobilityQueen[mobility];
 			}
 		}
+		else if (type == ROOK)
+		{
+			score += MobilityRook[mobility];
+			Bitboard file = FileBB(Col(sq));
+			if (!(info.pawns[us] & file))
+			{
+				if (!(info.pawns[them] & file)) score += RookOpenFile;
+				else score += RookSemiOpenFile;
+			}
+			if (file & queens) score += RookOnQueenFile;
+
+			// Shut in by own king, which can't castle
+			if (mobility <= 3)
+			{
+				int kingFile = Col(info.kingSq[us]);
+				if ((kingFile < 4) == (Col(sq) < kingFile))
+				{
+					bool canCastle = us == WHITE
+						? (GameState::whiteCastlingRights[0] || GameState::whiteCastlingRights[1])
+						: (GameState::blackCastlingRights[0] || GameState::blackCastlingRights[1]);
+					int n = canCastle ? 1 : 2;
+					score += TrappedRook * n;
+				}
+			}
+		}
+		else
+		{
+			score += MobilityQueen[mobility];
+		}
 	}
+	return score;
+}
+
+S EvalPieces(EvalInfo& info, int us)
+{
+	S score = EvalPiecesOf<KNIGHT>(info, us);
+	score += EvalPiecesOf<BISHOP>(info, us);
+	score += EvalPiecesOf<ROOK>(info, us);
+	score += EvalPiecesOf<QUEEN>(info, us);
 	return score;
 }
 
@@ -768,6 +779,8 @@ int Eval(Color player, const Engine* engine)
 		info.kingSq[c] = LSB(board.pieceBitboards[c][KING]);
 		info.passed[c] = 0;
 		info.score[c] = S();
+		info.pawnAttacks[c] = PawnAttacksBB(c, info.pawns[c]);
+		info.pawnDoubleAttacks[c] = PawnDoubleAttacksBB(c, info.pawns[c]);
 	}
 
 	// Material and PST. Phase counts the pieces left from 24-0

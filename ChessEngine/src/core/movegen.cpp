@@ -260,6 +260,14 @@ void Movegen::GetAllMoves(std::vector<Move>& moves, Color color, const BitboardB
 		return;
 	}
 
+	// Captures and quiet checks
+	if (onlyNoisy)
+	{
+		GetAllMoves(moves, color, board, engine, true, true);
+		AddQuietChecks(moves, color, board, engine);
+		return;
+	}
+
 	// Squares a piece of type t would give check from
 	Bitboard checkSquares[6] = {};
 	// Our pieces standing between a slider and enemy king
@@ -397,36 +405,181 @@ void Movegen::GetQuietMoves(std::vector<Move>& moves, Color color, const Bitboar
 {
 	moves.clear();
 	int c = IsWhite(color) ? 0 : 1;
+	const Bitboard occ = board.occupied;
+	const Bitboard empty = ~occ;
 
+	// Pawns one or two sqaures forward but not on the last row
+	const int push = c == 0 ? -8 : 8;
+	const Bitboard lastRow = c == 0 ? 0xFFULL : 0xFF00000000000000ULL;
+	const Bitboard startRow = c == 0 ? 0x00FF000000000000ULL : 0x000000000000FF00ULL;
+	Bitboard bb = board.pieceBitboards[c][0];
+	while (bb)
+	{
+		const int sq = PopLSB(bb);
+		const Bitboard one = 1ULL << (sq + push);
+		if (!(one & empty))
+			continue;
+		Bitboard targets = one & ~lastRow;
+		if ((1ULL << sq) & startRow)
+		{
+			const Bitboard two = 1ULL << (sq + 2 * push);
+			if (two & empty)
+				targets |= two;
+		}
+		while (targets)
+			moves.push_back(EncodeMove(sq, PopLSB(targets)));
+	}
+
+	// The attacks onto empty squares from knights, bishops, rooks, and queens
+	for (int t = 1; t <= 4; ++t)
+	{
+		bb = board.pieceBitboards[c][t];
+		while (bb)
+		{
+			const int sq = PopLSB(bb);
+			Bitboard targets = t == 1 ? knightAttacks[sq]
+				: t == 2 ? BishopAttacks(sq, occ)
+				: t == 3 ? RookAttacks(sq, occ)
+				: BishopAttacks(sq, occ) | RookAttacks(sq, occ);
+			targets &= empty;
+			while (targets)
+				moves.push_back(EncodeMove(sq, PopLSB(targets)));
+		}
+	}
+
+	// King and castling
+	bb = board.pieceBitboards[c][5];
+	while (bb)
+	{
+		const int sq = PopLSB(bb);
+		Bitboard targets = kingAttacks[sq] & empty;
+		if (BoardCalculator::IsCastlingValid(true, board, color))
+			Set(targets, ToIndex(ToRow(sq), ToCol(sq) + 2)); // Kingside
+		if (BoardCalculator::IsCastlingValid(false, board, color)) // Queenside
+			Set(targets, ToIndex(ToRow(sq), ToCol(sq) - 2));
+
+		while (targets)
+		{
+			const int to = PopLSB(targets);
+			moves.push_back(EncodeMove(sq, to, (int)Pieces::NONE, false, std::abs(to - sq) == 2));
+		}
+	}
+}
+
+void Movegen::AddQuietChecks(std::vector<Move>& moves, Color color, const BitboardBoard& board, Engine* engine)
+{
+	const int c = IsWhite(color) ? 0 : 1;
+	const int them = 1 - c;
+	const Bitboard occ = board.occupied;
+	const Bitboard empty = ~occ;
+	const int kingSq = FirstLSBIndex(board.pieceBitboards[them][(int)Pieces::KING - 1]);
+	if (kingSq < 0)
+		return;
+
+	const Bitboard diagonalFromKing = BishopAttacks(kingSq, occ);
+	const Bitboard straightFromKing = RookAttacks(kingSq, occ);
+	const Bitboard checkSquares[6] = {
+		pawnAttacks[them][kingSq],
+		knightAttacks[kingSq],
+		diagonalFromKing,
+		straightFromKing,
+		diagonalFromKing | straightFromKing,
+		0
+	};
+
+	// Move our pieces standing between one of our sliders and the enemy king
+	const Bitboard ourDiagonal = board.pieceBitboards[c][(int)Pieces::BISHOP - 1] |
+		board.pieceBitboards[c][(int)Pieces::QUEEN - 1];
+	const Bitboard ourStraight = board.pieceBitboards[c][(int)Pieces::ROOK - 1] |
+		board.pieceBitboards[c][(int)Pieces::QUEEN - 1];
+	Bitboard discoverers = 0;
+	Bitboard firstInLine = diagonalFromKing & board.allPieces[c];
+	while (firstInLine)
+	{
+		int b = PopLSB(firstInLine);
+		Bitboard bit = 1ULL << b;
+		if (BishopAttacks(kingSq, occ ^ bit) & ourDiagonal & ~bit)
+			discoverers |= bit;
+	}
+	firstInLine = straightFromKing & board.allPieces[c];
+	while (firstInLine)
+	{
+		int b = PopLSB(firstInLine);
+		Bitboard bit = 1ULL << b;
+		if (RookAttacks(kingSq, occ ^ bit) & ourStraight & ~bit)
+			discoverers |= bit;
+	}
+	const int push = c == 0 ? -8 : 8;
+	const Bitboard lastRow = c == 0 ? 0XFFULL : 0xFF00000000000000ULL;
+	const Bitboard startRow = c == 0 ? 0x00FF000000000000ULL : 0x000000000000FF00ULL;
 	for (int t = 0; t < 6; ++t)
 	{
 		Bitboard bb = board.pieceBitboards[c][t];
 		while (bb)
 		{
-			int sq = PopLSB(bb);
-			Pieces type = (Pieces)(t + 1);
-
-			Bitboard targets = EMPTY_BITBOARD;
-			switch (type)
+			const int sq = PopLSB(bb);
+			Bitboard targets;
+			if (t == 0)
 			{
-			case Pieces::PAWN: targets = PawnMoves(sq, color, board); break;
-			case Pieces::KNIGHT: targets = KnightMoves(sq, color, board); break;
-			case Pieces::KING: targets = KingMoves(sq, color, board); break;
-			default: targets = SlidingMoves(sq, color, type, board); break;
-			}
-			targets &= ~board.occupied; // Only empty squares
+				targets = 0;
+				const Bitboard one = 1ULL << (sq + push);
 
+				if (one & empty)
+				{
+					targets = one & ~lastRow;
+					if ((1ULL << sq) & startRow)
+					{
+						const Bitboard two = 1ULL << (sq + 2 * push);
+						if (two & empty)
+							targets |= two;
+					}
+				}
+			}
+			else if (t == 1) targets = knightAttacks[sq] & empty;
+			else if (t == 2) targets = BishopAttacks(sq, occ) & empty;
+			else if (t == 3) targets = RookAttacks(sq, occ) & empty;
+			else if (t == 4) targets = (BishopAttacks(sq, occ) | RookAttacks(sq, occ)) & empty;
+
+			else
+			{
+				targets = kingAttacks[sq] & empty;
+				if (BoardCalculator::IsCastlingValid(true, board, color))
+					Set(targets, ToIndex(ToRow(sq), ToCol(sq) + 2));
+				if (BoardCalculator::IsCastlingValid(false, board, color))
+					Set(targets, ToIndex(ToRow(sq), ToCol(sq) - 2));
+			}
+
+			if (discoverers & (1ULL << sq))
+			{
+				// Moving off the line can dicover a check
+				while (targets)
+				{
+					const int to = PopLSB(targets);
+					const Move move = EncodeMove(sq, to, (int)Pieces::NONE, false, t == 5 && std::abs(to - sq) == 2);
+					if (engine->GivesCheck(move))
+						moves.push_back(move);
+				}
+				continue;
+			}
+
+			// Castling an give check with the rook
+			if (t == 5)
+			{
+				while (targets)
+				{
+					const int to = PopLSB(targets);
+					if (std::abs(to - sq) == 2)
+					{
+						const Move move = EncodeMove(sq, to, (int)Pieces::NONE, false, true);
+						if (engine->GivesCheck(move))
+							moves.push_back(move);
+					}
+				}
+				continue;
+			}
+			targets &= checkSquares[t];
 			while (targets)
-			{
-				int endSq = PopLSB(targets);
-
-				// En passant and promotion land on empty squares but are noisy
-				if (type == Pieces::PAWN && (ToCol(sq) != ToCol(endSq) || ToRow(endSq) == 0 || ToRow(endSq) == 7))
-					continue;
-
-				bool isCastle = (type == Pieces::KING && std::abs(endSq - sq) == 2);
-				moves.push_back(EncodeMove(sq, endSq, (int)Pieces::NONE, false, isCastle));
-			}
+				moves.push_back(EncodeMove(sq, PopLSB(targets)));
 		}
 	}
 }

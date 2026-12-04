@@ -20,6 +20,8 @@ public:
 	static std::vector<Move> GetAllMoves(Color color, const BitboardBoard& board, Engine* engine, bool onlyCaptures = false);
 	// Only the quiet moves
 	static void GetQuietMoves(std::vector<Move>& moves, Color color, const BitboardBoard& board);
+	// Adds the quiet moves that give check
+	static void AddQuietChecks(std::vector<Move>& moves, Color color, const BitboardBoard& board, Engine* engine);
 	// True is GetAllMoves would generate this move in this position
 	static bool IsPseudoLegal(Move move, Color color, const BitboardBoard& board);
 	static Bitboard GetPseudoAttacks(Pieces piece, int sq, const Bitboard& allOcc, bool isWhite);

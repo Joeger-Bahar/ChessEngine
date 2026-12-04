@@ -73,6 +73,15 @@ private:
 
 	inline void ChangePlayers() { GameState::currentPlayer = Opponent(GameState::currentPlayer); }
 
+	// Castling rights as 4 bits, in the order of Zobrist::castlingRights
+	static int CastlingMask()
+	{
+		return GameState::whiteCastlingRights[1]
+			| (GameState::whiteCastlingRights[0] << 1)
+			| (GameState::blackCastlingRights[1] << 2)
+			| (GameState::blackCastlingRights[0] << 3);
+	}
+
 	GraphicsEngine graphics;
 	Square board[64];
 

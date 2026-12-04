@@ -292,51 +292,57 @@ void Bot::ScoreMoves(const std::vector<Move>& moves, int* scores, int ply, bool 
 	}
 }
 
+// The first moves are picked one at a time, then the rest is sorted
+// Picking is cheaper when a cutoff or pruning ends the node after a few moves
+constexpr size_t PickBeforeSort = 6;
+
+static void SortMoves(std::vector<Move>& moves, int* scores, size_t from)
+{
+	size_t n = moves.size();
+	for (size_t a = from + 1; a < n; ++a)
+	{
+		int s = scores[a];
+		Move m = moves[a];
+		size_t j = a;
+		while (j > from && scores[j - 1] < s)
+		{
+			scores[j] = scores[j - 1];
+			moves[j] = moves[j - 1];
+			j--;
+		}
+		scores[j] = s;
+		moves[j] = m;
+	}
+}
+
+
 static void PickMove(std::vector<Move>& moves, int* scores, size_t i)
 {
-	if (i >= 2 || moves.empty())
-		return; // After the first two calls the list is sorted
-
 	size_t n = moves.size();
-	if (i == 0)
+	if (i >= n || i > PickBeforeSort)
+		return; // After in order
+	if (i == PickBeforeSort)
 	{
-		// Find the best move
-		size_t best = 0;
-		for (size_t j = 1; j < n; ++j)
-			if (scores[j] > scores[best])
-				best = j;
+		SortMoves(moves, scores, i);
+		return;
+	}
 
-		// Bring it to the front. The moves before it shift back by one, so moves with equal
-		// scores keep their order (the same order sorting the whole list gives)
-		Move bestMove = moves[best];
-		int bestScore = scores[best];
-		for (size_t j = best; j > 0; --j)
-		{
-			moves[j] = moves[j - 1];
-			scores[j] = scores[j - 1];
-		}
-		moves[0] = bestMove;
-		scores[0] = bestScore;
-	}
-	else
+	size_t best = i;
+	for (size_t j = i + 1; j < n; ++j)
+		if (scores[j] > scores[best])
+			best = j;
+
+	// Bring it to index i. The moves before it shift back by one, so moves with equal
+	// scores keep their order (the same order sorting the whole list gives)
+	Move bestMove = moves[best];
+	int bestScore = scores[best];
+	for (size_t j = best; j > i; --j)
 	{
-		// The first move didn't cut off: sort the rest once.
-		// Insertion sort, highest score first, moving each move together with its score
-		for (size_t a = 2; a < n; ++a)
-		{
-			int s = scores[a];
-			Move m = moves[a];
-			size_t j = a;
-			while (j > 1 && scores[j - 1] < s)
-			{
-				scores[j] = scores[j - 1];
-				moves[j] = moves[j - 1];
-				--j;
-			}
-			scores[j] = s;
-			moves[j] = m;
-		}
+		moves[j] = moves[j - 1];
+		scores[j] = scores[j - 1];
 	}
+	moves[i] = bestMove;
+	scores[i] = bestScore;
 }
 
 // Sorts the whole list, best first. firstMove (if it's in the list) goes to the front
@@ -344,8 +350,7 @@ void Bot::OrderMoves(std::vector<Move>& moves, int ply, bool onlyMVVLVA, Move fi
 {
 	int scores[MAX_MOVES];
 	ScoreMoves(moves, scores, ply, onlyMVVLVA, firstMove);
-	PickMove(moves, scores, 0);
-	PickMove(moves, scores, 1);
+	SortMoves(moves, scores, 0);
 }
 
 // In check, a move by any piece but the king has to capture the checking piece or step in front
@@ -922,6 +927,21 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 
 	int staticEval = inCheck ? NO_EVAL : (ttEval != NO_EVAL ? ttEval : Eval(movingColor, engine));
 	ss->staticEval = staticEval;
+
+	// When the 
+	int refinedEval = staticEval;
+	if (!inCheck && !excluded)
+	{
+		TTEntry entry;
+		if (tt.ttLookup(key, entry) && entry.flag != TT_UNKNOWN && std::abs(entry.score) < MATE_VAL - MAX_PLY)
+		{
+			int ttValue = ScoreFromTT(entry.score, ply);
+			if (entry.flag == TT_EXACT || (entry.flag == TT_BETA && ttValue > refinedEval)
+				|| (entry.flag == TT_ALPHA && ttValue < refinedEval))
+				refinedEval = ttValue;
+		}
+	}
+	
 	// If the eval has improved since our last term. Used for more aggressive pruning
 	bool improving = false;
 	if (!inCheck)
@@ -938,7 +958,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 	{
 		// Razoring
 		if (depth <= 2 && !followingNullMove &&
-			(staticEval + (RazorMargin * depth) < alpha))
+			(refinedEval + (RazorMargin * depth) < alpha))
 		{
 			int qEval = Qsearch(alpha - 1, alpha, ply); // Same position, so same ply
 			if (qEval < alpha) return qEval;
@@ -947,9 +967,9 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 
 	// Reverse futility pruning
 	if (!pvNode && !inCheck && !excluded && depth <= RFPDepth
-		&& staticEval - RFPMargin * std::max(0, depth - improving) >= beta
-		&& staticEval < MATE_VAL - MAX_PLY)
-		return (staticEval + beta) / 2; // Blend to be a bit safer
+		&& refinedEval - RFPMargin * std::max(0, depth - improving) >= beta
+		&& refinedEval < MATE_VAL - MAX_PLY)
+		return (refinedEval + beta) / 2; // Blend to be a bit safer
 
 	// Null move reduction
 	const BitboardBoard& board = engine->GetBitboardBoard();
@@ -960,10 +980,10 @@ int Bot::Search(int depth, int ply, int alpha, int beta)
 		board.pieceBitboards[c][(int)Pieces::ROOK - 1] |
 		board.pieceBitboards[c][(int)Pieces::QUEEN - 1]) != 0;
 
-	if (depth >= 3 && !pvNode && !inCheck && !excluded && hasNonPawn && staticEval >= beta && !(ss - 1)->nullMove)
+	if (depth >= 3 && !pvNode && !inCheck && !excluded && hasNonPawn && refinedEval >= beta && !(ss - 1)->nullMove)
 	{
 		// Adaptive reduction
-		int reduction = NMPBase + depth / NMPDepthDiv + std::min((staticEval - beta) / NMPEvalDiv, 2);
+		int reduction = NMPBase + depth / NMPDepthDiv + std::min((refinedEval - beta) / NMPEvalDiv, 2);
 
 		ss->nullMove = true;
 		ss->move = 0;

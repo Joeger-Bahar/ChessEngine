@@ -234,16 +234,7 @@ void Engine::UpdateEndgameStatus()
 
 int Engine::PieceToIndex(const Piece& p) const
 {
-	switch (p.GetType())
-	{
-	case Pieces::PAWN:   return p.GetColor() == Color::BLACK ? 0 : 1;
-	case Pieces::KNIGHT: return p.GetColor() == Color::BLACK ? 2 : 3;
-	case Pieces::BISHOP: return p.GetColor() == Color::BLACK ? 4 : 5;
-	case Pieces::ROOK:   return p.GetColor() == Color::BLACK ? 6 : 7;
-	case Pieces::QUEEN:  return p.GetColor() == Color::BLACK ? 8 : 9;
-	case Pieces::KING:   return p.GetColor() == Color::BLACK ? 10 : 11;
-	default: return -1;
-	}
+	return 2 * ((int)p.GetType() - 1) + (p.GetColor() == Color::BLACK ? 0 : 1);
 }
 
 uint64_t Engine::ComputeFullHash() const
@@ -421,10 +412,7 @@ void Engine::MakeMove(const Move move)
 	if (EnPassantCapturable(currentPlayer))
 		zobristKey ^= zobrist.enPassantFile[ToCol(enPassantTarget)];
 
-	if (whiteCastlingRights[1]) zobristKey ^= zobrist.castling[0];
-	if (whiteCastlingRights[0]) zobristKey ^= zobrist.castling[1];
-	if (blackCastlingRights[1]) zobristKey ^= zobrist.castling[2];
-	if (blackCastlingRights[0]) zobristKey ^= zobrist.castling[3];
+	const int oldCastling = CastlingMask();
 
 	// XOR out moving piece from its FROM square (old board)
 	zobristKey ^= zobrist.piece[PieceToIndex(movingPiece)][startSquare];
@@ -522,10 +510,9 @@ void Engine::MakeMove(const Move move)
 		zobristKey ^= zobrist.piece[PieceToIndex(movingPiece)][endSquare];
 
 	// XOR in new castling rights
-	if (whiteCastlingRights[1]) zobristKey ^= zobrist.castling[0];
-	if (whiteCastlingRights[0]) zobristKey ^= zobrist.castling[1];
-	if (blackCastlingRights[1]) zobristKey ^= zobrist.castling[2];
-	if (blackCastlingRights[0]) zobristKey ^= zobrist.castling[3];
+	const int newCastling = CastlingMask();
+	if (newCastling != oldCastling)
+		zobristKey ^= zobrist.castlingRights[oldCastling] ^ zobrist.castlingRights[newCastling];
 
 	// XOR in new en-passant if a capture is actually possible (players are not swapped yet)
 	if (EnPassantCapturable(Opponent(currentPlayer)))
@@ -960,10 +947,6 @@ void Engine::MakeNullMove()
 	// Clear en passant and castling
 	if (EnPassantCapturable(currentPlayer))
 		zobristKey ^= zobrist.enPassantFile[ToCol(enPassantTarget)];
-	if (whiteCastlingRights[1]) zobristKey ^= zobrist.castling[0];
-	if (whiteCastlingRights[0]) zobristKey ^= zobrist.castling[1];
-	if (blackCastlingRights[1]) zobristKey ^= zobrist.castling[2];
-	if (blackCastlingRights[0]) zobristKey ^= zobrist.castling[3];
 	enPassantTarget = -1;
 
 	halfmoves++;
@@ -972,11 +955,6 @@ void Engine::MakeNullMove()
 
 	ChangePlayers();
 	zobristKey ^= zobrist.sideToMove;
-
-	if (whiteCastlingRights[1]) zobristKey ^= zobrist.castling[0];
-	if (whiteCastlingRights[0]) zobristKey ^= zobrist.castling[1];
-	if (blackCastlingRights[1]) zobristKey ^= zobrist.castling[2];
-	if (blackCastlingRights[0]) zobristKey ^= zobrist.castling[3];
 
 	positionStack.push_back(zobristKey);
 }

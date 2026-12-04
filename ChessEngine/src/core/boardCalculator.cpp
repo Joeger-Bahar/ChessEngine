@@ -121,16 +121,10 @@ bool BoardCalculator::IsCastlingValid(bool kingside, const BitboardBoard& board,
 		(player == Color::BLACK && !GameState::blackCastlingRights[kingside ? 1 : 0]))
 		return false;
 
-	// 2. King is in check
-	int kingSq = ToIndex(row, 4);
-
-	if (Movegen::IsSquareAttacked(kingSq, enemy, board))
-		return false;
-
 	int kingCol = 4;
 	int step = kingside ? 1 : -1;
 
-	// 3. Squares between king and rook are not empty
+	// 2. Squares between king and rook are not empty
 	int squaresToMove = kingside ? 2 : 3;
 	for (int i = 1; i <= squaresToMove; ++i)
 	{
@@ -138,6 +132,12 @@ bool BoardCalculator::IsCastlingValid(bool kingside, const BitboardBoard& board,
 		if (!IsEmptyAt(sq, board))
 			return false;
 	}
+
+	// 3. King is in check
+	int kingSq = ToIndex(row, 4);
+
+	if (Movegen::IsSquareAttacked(kingSq, enemy, board))
+		return false;
 
 	// 4. Squares king moves through are attacked
 	int squaresToMoveThrough = 2;
