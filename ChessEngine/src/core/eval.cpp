@@ -6,19 +6,22 @@
 #include <cstdlib>
 
 // S with a middlegame and endgame part. The eval blends them
+// Both halfs live in one int. endgame is in the top 16
 struct S
 {
-	int mg = 0;
-	int eg = 0;
+	uint32_t value = 0;
 	constexpr S() = default;
-	constexpr S(int m, int e) : mg(m), eg(e) {}
+	constexpr S(int m, int e) : value(((uint32_t)e << 16) + (uint32_t)m) {}
+	constexpr int mg() const { return (int16_t)(uint16_t)value; }
+	constexpr int eg() const { return (int16_t)(uint16_t)((value + 0x8000) >> 16); }
 };
 
-constexpr S operator+(S a, S b) { return S(a.mg + b.mg, a.eg + b.eg); }
-constexpr S operator-(S a, S b) { return S(a.mg - b.mg, a.eg - b.eg); }
-constexpr S operator*(S a, int k) { return S(a.mg * k, a.eg * k); }
-constexpr S operator+=(S& a, S b) { return S(a.mg += b.mg, a.eg += b.eg); }
-constexpr S operator-=(S& a, S b) { return S(a.mg -= b.mg, a.eg -= b.eg); }
+constexpr S Raw(uint32_t v) { S s; s.value = v; return s; }
+constexpr S operator+(S a, S b) { return Raw(a.value + b.value); }
+constexpr S operator-(S a, S b) { return Raw(a.value - b.value); }
+constexpr S operator*(S a, int k) { return Raw(a.value * (uint32_t)k); }
+constexpr S operator+=(S& a, S b) { a.value += b.value; return a; }
+constexpr S operator-=(S& a, S b) { a.value -= b.value; return a; }
 
 // Header with compilation of all the eval terms
 #include "evalParams.hpp"
@@ -39,8 +42,8 @@ constexpr PsqTables MakePsqTables()
 				S value = PST[type][c == 0 ? sq : sq ^ 56];
 				if (type != KING)
 					value = value + PieceValue[type];
-				t.mg[c][type][sq] = value.mg;
-				t.eg[c][type][sq] = value.eg;
+				t.mg[c][type][sq] = value.mg();
+				t.eg[c][type][sq] = value.eg();
 			}
 		}
 	}
@@ -227,7 +230,8 @@ inline Bitboard Attacked(const EvalInfo& info, int c, int type) { return info.at
 inline Bitboard PiecesOf(const EvalInfo& info, int c, int type) { return info.board->pieceBitboards[c][type]; }
 inline int TypeOn(const EvalInfo& info, int sq) { return (int)info.mailbox[sq].GetPiece().GetType() - 1; }
 
-S EvalPawns(EvalInfo& info, int us)
+template <int us>
+S EvalPawns(EvalInfo& info)
 {
 	const int them = us ^ 1;
 	S score;
@@ -334,7 +338,8 @@ int ScaleFactor(const EvalInfo& info, int egScore)
 	return std::min(64, 36 + 7 * strongPawns);
 }
 
-void Init(EvalInfo& info, int us)
+template <int us>
+void Init(EvalInfo& info)
 {
 	const int them = us ^ 1;
 	const Bitboard occ = info.board->occupied;
@@ -382,8 +387,8 @@ void Init(EvalInfo& info, int us)
 
 // One piece type per call. Type is a template so the compiler makes a separate copy for each type
 // Reduces branching
-template <int type>
-S EvalPiecesOf(EvalInfo& info, int us)
+template <int us, int type>
+S EvalPiecesOf(EvalInfo& info)
 {
 	const int them = us ^ 1;
 	const BitboardBoard& board = *info.board;
@@ -491,16 +496,18 @@ S EvalPiecesOf(EvalInfo& info, int us)
 	return score;
 }
 
-S EvalPieces(EvalInfo& info, int us)
+template <int us>
+S EvalPieces(EvalInfo& info)
 {
-	S score = EvalPiecesOf<KNIGHT>(info, us);
-	score += EvalPiecesOf<BISHOP>(info, us);
-	score += EvalPiecesOf<ROOK>(info, us);
-	score += EvalPiecesOf<QUEEN>(info, us);
+	S score = EvalPiecesOf<us, KNIGHT>(info);
+	score += EvalPiecesOf<us, BISHOP>(info);
+	score += EvalPiecesOf<us, ROOK>(info);
+	score += EvalPiecesOf<us, QUEEN>(info);
 	return score;
 }
 
-S KingShelter(const EvalInfo& info, int us)
+template <int us>
+S KingShelter(const EvalInfo& info)
 {
 	const int them = us ^ 1;
 	const int ks = info.kingSq[us];
@@ -552,7 +559,8 @@ S KingShelter(const EvalInfo& info, int us)
 
 // Our kings eval. Considers pawn shelter, enemy pawn storm, open files, 
 // and the number of attacking pieces
-S EvalKing(EvalInfo& info, int us)
+template <int us>
+S EvalKing(EvalInfo& info)
 {
 	const int them = us ^ 1;
 	const BitboardBoard& board = *info.board;
@@ -563,7 +571,7 @@ S EvalKing(EvalInfo& info, int us)
 	if (pe.kingSq[us] != ks)
 	{
 		pe.kingSq[us] = ks;
-		pe.shelter[us] = KingShelter(info, us);
+		pe.shelter[us] = KingShelter<us>(info);
 	}
 	S score = pe.shelter[us];
 
@@ -617,8 +625,8 @@ S EvalKing(EvalInfo& info, int us)
 		int eg = 0;
 		for (int i = 0; i < 14; ++i)
 		{
-			mg += Danger[i].mg * f[i];
-			eg += Danger[i].eg * f[i];
+			mg += Danger[i].mg() * f[i];
+			eg += Danger[i].eg() * f[i];
 		}
 		// The attacker gets the bonus (mg grows with the square of the attack)
 		info.score[them] += S(std::max(mg, 0) * std::max(mg, 0) / 720, std::max(eg, 0) / 20);
@@ -628,7 +636,8 @@ S EvalKing(EvalInfo& info, int us)
 }
 
 // Enemy pieces we attack
-S EvalThreats(EvalInfo& info, int us)
+template <int us>
+S EvalThreats(EvalInfo& info)
 {
 	const int them = us ^ 1;
 	const BitboardBoard& board = *info.board;
@@ -710,7 +719,8 @@ S EvalThreats(EvalInfo& info, int us)
 	return score;
 }
 
-S EvalPassed(EvalInfo& info, int us)
+template <int us>
+S EvalPassed(EvalInfo& info)
 {
 	const int them = us ^ 1;
 	const Bitboard occ = info.board->occupied;
@@ -745,7 +755,8 @@ S EvalPassed(EvalInfo& info, int us)
 
 // Safe squares behind our pawn chain in the center.
 // Worth more with more pieces on the board
-S EvalSpace(EvalInfo& info, int us, int phase, int blockedPawns)
+template <int us>
+S EvalSpace(EvalInfo& info, int phase, int blockedPawns)
 {
 	const int them = us ^ 1;
 	if (phase < 18)
@@ -798,9 +809,10 @@ int Eval(Color player, const Engine* engine)
 		entry.pawns[WHITE] = info.pawns[WHITE];
 		entry.pawns[BLACK] = info.pawns[BLACK];
 		entry.kingSq[WHITE] = entry.kingSq[BLACK] = -1;
+		entry.score[WHITE] = EvalPawns<WHITE>(info);
+		entry.score[BLACK] = EvalPawns<BLACK>(info);
 		for (int us = 0; us < 2; ++us)
 		{
-			entry.score[us] = EvalPawns(info, us);
 			entry.passed[us] = info.passed[us];
 			entry.span[us] = info.pawnAttackSpan[us];
 		}
@@ -836,18 +848,30 @@ int Eval(Color player, const Engine* engine)
 		for (int us = 0; us < 2; ++us)
 		{
 			const int them = us ^ 1;
-			S sum;
+
+			int mg = 0;
+			int eg = 0; // Separate ints bc the sum can get too big for half an int before / 16
 			for (int i = 0; i < 6; ++i)
 			{
 				if (!pieceCount[us][i])
 					continue;
+
 				// Our type i with each of our types up to i, and with each of their types below i
 				for (int j = 0; j <= i; ++j)
-					sum += ImbalanceOurs[i][j] * (pieceCount[us][i] * pieceCount[us][j]);
+				{
+					int k = pieceCount[us][i] * pieceCount[us][j];
+					mg += ImbalanceOurs[i][j].mg() * k;
+					eg += ImbalanceOurs[i][j].eg() * k;
+				}
 				for (int j = 0; j < i; ++j)
-					sum += ImbalanceTheirs[i][j] * (pieceCount[us][i] * pieceCount[them][j]);
+				{
+					int k = pieceCount[us][i] * pieceCount[them][j];
+					mg += ImbalanceTheirs[i][j].mg() * k;
+					eg += ImbalanceTheirs[i][j].eg() * k;
+
+				}
 			}
-			material.score[us] = S(sum.mg / 16, sum.eg / 16);
+			material.score[us] = S(mg / 16, eg / 16);
 		}
 
 	}
@@ -855,30 +879,32 @@ int Eval(Color player, const Engine* engine)
 	info.score[WHITE] += material.score[WHITE];
 	info.score[BLACK] += material.score[BLACK];
 
-	Init(info, WHITE);
-	Init(info, BLACK);
+	Init<WHITE>(info);
+	Init<BLACK>(info);
 
-	for (int c = 0; c < 2; ++c)
-		info.score[c] += EvalPieces(info, c);
+	info.score[WHITE] += EvalPieces<WHITE>(info);
+	info.score[BLACK] += EvalPieces<BLACK>(info);
 
-	for (int c = 0; c < 2; ++c)
-		info.score[c] += EvalKing(info, c);
+	info.score[WHITE] += EvalKing<WHITE>(info);
+	info.score[BLACK] += EvalKing<BLACK>(info);
 
-	for (int c = 0; c < 2; ++c)
-		info.score[c] += EvalThreats(info, c);
+	info.score[WHITE] += EvalThreats<WHITE>(info);
+	info.score[BLACK] += EvalThreats<BLACK>(info);
 
-	for (int c = 0; c < 2; ++c)
-		info.score[c] += EvalPassed(info, c);
+	info.score[WHITE] += EvalPassed<WHITE>(info);
+	info.score[BLACK] += EvalPassed<BLACK>(info);
 
 	int blockedPawns = Count(info.pawns[WHITE] & Down(WHITE, info.pawns[BLACK]))
 		+ Count(info.pawns[BLACK] & Down(BLACK, info.pawns[WHITE]));
-	for (int c = 0; c < 2; ++c)
-		info.score[c] += EvalSpace(info, c, phase, blockedPawns);
+	info.score[WHITE] += EvalSpace<WHITE>(info, phase, blockedPawns);
+	info.score[BLACK] += EvalSpace<BLACK>(info, phase, blockedPawns);
 
 	// Small bonus for STM
 	info.score[IsWhite(GameState::currentPlayer) ? WHITE : BLACK] += Tempo;
 
 	S total = info.score[WHITE] - info.score[BLACK];
+	int totalMg = total.mg();
+	int totalEg = total.eg();
 
 	// How likely the side ahead in the endgame can still win
 	const int wk = info.kingSq[WHITE];
@@ -902,11 +928,11 @@ int Eval(Color player, const Engine* engine)
 	int complexity = 0;
 	for (int i = 0; i < 8; ++i)
 		complexity += Complexity[i] * cf[i];
-	int sign = (total.eg > 0) - (total.eg < 0);
-	total.eg += sign * std::max(complexity, -std::abs(total.eg));
+	int sign = (totalEg > 0) - (totalEg < 0);
+	totalEg += sign * std::max(complexity, -std::abs(totalEg));
 
-	int scale = ScaleFactor(info, total.eg);
+	int scale = ScaleFactor(info, totalEg);
 	// Blend middle and end game by phase
-	int finalEval = (total.mg * phase + total.eg * (24 - phase) * scale / 64) / 24;
+	int finalEval = (totalMg * phase + totalEg * (24 - phase) * scale / 64) / 24;
 	return player == Color::WHITE ? finalEval : -finalEval;
 }
