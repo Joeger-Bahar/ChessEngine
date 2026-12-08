@@ -46,11 +46,14 @@ TUNABLE(QSDeltaMargin, 200, 100, 400);		  // Qsearch delta pruning margin
 TUNABLE(NMPStaticMult, 16, 6, 32);            // Null move only when staticEval >= beta - NMPStaticMult * depth
 TUNABLE(NMPStaticBase, 160, 50, 300);		  //    + NMPStaticBase - NMPStaticImp * improving
 TUNABLE(NMPStaticImp, 15, 0, 50);
-TUNABLE(FutilityHistMax, 12346, 4000, 24000); // Futility pruning spares quiet moves with more history than this
 TUNABLE(CounterPruneDepth, 4, 2, 7);          // Countermove pruning below this lmrDepth
 TUNABLE(StatEvalDiv, 642, 128, 2048);         // A new static eval -= the opponent's statScore / StatEvalDiv
 TUNABLE(OppMoveCount, 12, 6, 30);             // One less reduction when the opponent tried more moves than this
-TUNABLE(CaptureLMRDepth, 8, 4, 14);           // Reduced captures get one more below this depth
+TUNABLE(CaptureLMRDepth, 8, 4, 14);			  // Reduced captures get one more below this depth
+TUNABLE(ContPruneMargin, 2096, 1000, 4000);	  // Countermove pruning when cont1 + cont2 + cont4 < -ContPruneMargin * depth
+TUNABLE(CaptureFutilityBase, 98, 40, 200);	  // Futility for captures
+TUNABLE(CaptureFutilityMult, 124, 50, 250);	  // + CaptureFutilityMult * lmrDepth + the piece + capture history / CaptureFutilityHistDiv
+TUNABLE(CaptureFutilityHistDiv, 21, 8, 64);
 
 constexpr int INF = std::numeric_limits<int>::max() / 4;
 constexpr int MATE_VAL = 1000000;
@@ -1242,31 +1245,36 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 		bool captureMove = MoveIsCapture(move, engine->GetBitboardBoard());
 		bool isKillerMove = (move == killerMoves[ply][0] || move == killerMoves[ply][1]);
 		bool isQuiet = !captureMove && GetPromotion(move) == (int)Pieces::NONE;
+		bool givesCheck = engine->GivesCheck(move);
+
+		// The depth a reduced search of this move would get
+		int lmrDepth = depth - 1 - lmrTable[std::min(depth, 63)][std::min(moveCount + 1, 63)];
 
 		// Late move pruning
-		if (ply > 0 && !inCheck && isQuiet && bestEval > -(MATE_VAL - MAX_PLY) && !engine->GivesCheck(move))
+		if (ply > 0 && !inCheck && isQuiet && hasNonPawn && bestEval > -(MATE_VAL - MAX_PLY) && !givesCheck)
 		{
 			if (depth <= LMPDepth && moveCount >= lmpLimit) { mp.skipQuiets = true; continue; }
-
-			// Futility pruning: even a good quiet move can't lift the static eval up to alpha
-			int lmrDepth = std::max(0, depth - 1 - lmrTable[std::min(depth, 63)][std::min(moveCount + 1, 63)]);
 
 			// Stockfish 11: this move's continuation histories after the opponent's last move and your last move
 			int piece = PieceIndex(engine->GetBoard()[GetStart(move)].GetPiece());
 			int to = GetEnd(move);
 			int cont1 = (ss - 1)->pieceIndex >= 0 ? contHistory[((ss - 1)->pieceIndex * 64 + GetEnd((ss - 1)->move)) * 768 + piece * 64 + to] : 0;
 			int cont2 = (ss - 2)->pieceIndex >= 0 ? contHistory[((ss - 2)->pieceIndex * 64 + GetEnd((ss - 2)->move)) * 768 + piece * 64 + to] : 0;
+			int cont4 = (ss - 4)->pieceIndex >= 0 ? contHistory[((ss - 4)->pieceIndex * 64 + GetEnd((ss - 4)->move)) * 768 + piece * 64 + to] : 0;
 
 			// Stockfish 11 countermove based pruning: both say the move is bad
-			if (lmrDepth < CounterPruneDepth && (ss - 1)->pieceIndex >= 0 && (ss - 2)->pieceIndex >= 0 && cont1 < 0 && cont2 < 0)
+			if (lmrDepth < CounterPruneDepth && cont1 + cont2 + cont4 < -ContPruneMargin * depth)
 				continue;
 
+			// Good history gives the move a deeper reduced search and vice versa
+			lmrDepth += (historyHeuristic[piece / 6][piece % 6][GetStart(move)][to] + cont1 + cont2 + cont4) / LMRHistoryDiv;
+			lmrDepth = std::max(lmrDepth, -2);
+
 			int futilityValue = staticEval + FutilityBase + FutilityMult * lmrDepth;
-			if (lmrDepth <= FutilityDepth && futilityValue <= alpha && historyHeuristic[piece / 6][piece % 6][GetStart(move)][to] + cont1 + cont2 < FutilityHistMax) // Stockfish 11
+			if (lmrDepth <= FutilityDepth && futilityValue <= alpha)
 
 			{
 				bestEval = std::max(bestEval, futilityValue);
-				mp.skipQuiets = true;
 				continue;
 			}
 
@@ -1276,7 +1284,16 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 		}
 
 		// SEE pruning captures. Skip captures that lose a lot of material
-		if (ply > 0 && !inCheck && !isQuiet && depth <= SEECaptureDepth && bestEval > -(MATE_VAL - MAX_PLY)
+		lmrDepth = std::max(lmrDepth, 0);
+
+		// Futility pruning for captures. Even winning the piece can't get the static eval up to alpha
+		if (ply > 0 && !inCheck && captureMove && hasNonPawn && !givesCheck && bestEval > -(MATE_VAL - MAX_PLY)
+			&& lmrDepth <= FutilityDepth
+			&& staticEval + CaptureFutilityBase + CaptureFutilityMult * lmrDepth + PieceValue(Piece(CapturedBy(engine, move)))
+			+ CaptureHistoryEntry(move) / CaptureFutilityHistDiv < alpha)
+			continue;
+
+		if (ply > 0 && !inCheck && (!isQuiet || givesCheck) && hasNonPawn && depth <= SEECaptureDepth && bestEval > -(MATE_VAL - MAX_PLY)
 			&& !SEE(move, -SEECaptureMult * depth))
 			continue;
 
