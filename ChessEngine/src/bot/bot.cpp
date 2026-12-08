@@ -200,6 +200,7 @@ Bot::Bot(Engine* engine, Color color)
 	this->engine = engine;
 	this->botColor = color;
 	nodesSearched = 0;
+	lastSearchScore = -INF;
 	memset(killerMoves, 0, sizeof(killerMoves));
 	memset(counterMoves, 0, sizeof(counterMoves));
 
@@ -664,7 +665,11 @@ Move Bot::GetMove()
 
 	// Used for time management
 	Move previousBestMove = Move();
-	int previousScore = -INF;
+	int previousScore = -lastSearchScore;
+
+	int sameBestMove = 0; // Iterations in a row that keep the best move
+	double bestMoveChanges = 0; // New best moves at the root, each older interation counts for half as much
+	int newBestMoves = 0; // New best moves at the root in this iteration
 
 	if (!isHelper && tb.Probeable(engine->GetBitboardBoard()))
 	{
@@ -749,6 +754,7 @@ Move Bot::GetMove()
 				if (engine->InCheck(botColor)) { engine->UndoMove(); continue; }
 
 				foundLegal = true;
+				++nodesSearched;
 				++moveCount;
 				searchStack[4].moveCount = moveCount;
 				previousMoves[1] = move;
@@ -780,6 +786,8 @@ Move Bot::GetMove()
 
 				if (score > currentBestScore)
 				{
+					if (moveCount > 1 && score > alpha)
+						++newBestMoves; // A later move is now the best
 					currentBestScore = score;
 					currentBestMove = move;
 				}
@@ -852,18 +860,20 @@ Move Bot::GetMove()
 			break;
 
 		// If the best move changed or the score dropped, spend more time on this position
-		bool bestMoveChanged = !(bestMove == previousBestMove);
+		if (bestMove == previousBestMove)
+			++sameBestMove;
+		else
+			sameBestMove = 0;
 		previousBestMove = bestMove;
+		bestMoveChanges = bestMoveChanges / 2 + newBestMoves;
+		newBestMoves = 0;
 
-		double scale = 1.0;
-		if (depth >= 5)
-		{
-			if (bestMoveChanged)
-				scale = 1.5;
-			if (previousScore != -INF && bestScore < previousScore - 30)
-				scale *= 1.25;
-		}
-		previousScore = bestScore;
+		// Stockfish inspired time management
+		double scale = 1.0 + 1.8 * bestMoveChanges;
+		if (sameBestMove >= 8)
+			scale *= 0.6;
+		if (previousScore != -INF)
+			scale *= std::clamp(1.0 + (previousScore - bestScore) / 12.0, 1.0, 3.0);
 
 		// The next depth would probably take 2-3x longer, so don't start it
 		if (softTime >= 0 && elapsed >= softTime * scale)
@@ -877,6 +887,7 @@ Move Bot::GetMove()
 	}
 
 	std::cout << "info string Making " << MoveToUCI(bestMove) << " with score " << bestScore << std::endl;
+	lastSearchScore = bestScore;
 	nodesSearched = 0;
 
 	Piece movingPiece = engine->GetBoard()[GetStart(bestMove)].GetPiece();
@@ -893,7 +904,6 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 	if (ply >= MAX_PLY - 1) // Per-ply buffers end at MAX_PLY
 		return Eval(GameState::currentPlayer, engine);
 
-	++nodesSearched;
 	// Check time every 512 nodes (& faster than %)
 	if ((nodesSearched & 511) == 0)
 	{
@@ -1117,6 +1127,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 					continue;
 				}
 				previousMoves[ply + 1] = move;
+				++nodesSearched;
 
 				// Cheap qsearch, and confirm with shallow search if it passes
 				int score = -Qsearch(-probCutBeta, -probCutBeta + 1, ply + 1);
@@ -1305,6 +1316,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 			continue;
 		}
 
+		++nodesSearched;
 		++moveCount;
 		ss->moveCount = moveCount;
 		bool opponentInCheck = engine->InCheck(Opponent(movingColor));
@@ -1516,7 +1528,6 @@ int Bot::Qsearch(int alpha, int beta, int ply, int qply)
 	if (ply >= MAX_PLY - 1)
 		return Eval(GameState::currentPlayer, engine);
 
-	++nodesSearched;
 	if ((nodesSearched & 511) == 0) // Check time every 512 nodes
 	{
 		if (isHelper)
@@ -1620,6 +1631,7 @@ int Bot::Qsearch(int alpha, int beta, int ply, int qply)
 			continue;
 		}
 		foundLegal = true;
+		++nodesSearched;
 
 		int score = -Qsearch(-beta, -alpha, ply + 1, qply + 1);
 		engine->UndoMove();

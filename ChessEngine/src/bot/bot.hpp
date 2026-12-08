@@ -127,6 +127,7 @@ private:
 	int rootDepth = 0;
 	int timePerTurn = 12000; // In milliseconds
 	int softTime = -1;
+	int lastSearchScore; // Our score after the last search for time management
 	int threads = 1;
 	bool quitEarly = false;
 

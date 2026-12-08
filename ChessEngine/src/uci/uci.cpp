@@ -161,13 +161,14 @@ void Uci::HandleGo(std::istringstream& iss)
         int movesLeft = movestogo > 0 ? movestogo : 30; // Estimate if unknown
 
         // Time we should spend on this move, on average
-        int target = myTime / movesLeft + myInc * 3 / 4;
+        int target = (myTime + myInc * (movesLeft - 1)) / movesLeft;
         
-        // Don't start a new depth at 60% of the target time
-        softTime = target * 60 / 100;
+        // Don't start a new depth at 75% of the target time. This is stretched in unclear
+        // positions and shrinks on easy positions
+        softTime = target * 75 / 100;
 
-        // Never use more than 1/4 of the clock
-        timeForMove = target * 3;
+        // Never use more than 5x the target or 1/4 of the clock
+        timeForMove = target * 5;
         if (timeForMove > myTime / 4)
             timeForMove = myTime / 4;
 
@@ -180,6 +181,7 @@ void Uci::HandleGo(std::istringstream& iss)
             timeForMove = 5;
         if (softTime > timeForMove)
             softTime = timeForMove;
+        std::cout << "info string time soft " << softTime << " hard " << timeForMove << std::endl;
     }
     else
     {
