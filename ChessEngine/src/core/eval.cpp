@@ -193,6 +193,7 @@ struct EvalInfo
 	Bitboard pawnAttackSpan[2]; // Every square the color's pawns could ever attack
 	Bitboard passed[2];
 	Bitboard pinned[2]; // Our pieces pinned to the king
+	Bitboard blockers[2]; // Pieces of either color alone between enemy slider and our king
 	Bitboard pawnAttacks[2]; // Sqaures the colors pawns attack
 	Bitboard pawnDoubleAttacks[2]; // Squares two of its pawns attack
 
@@ -247,18 +248,29 @@ S EvalPawns(EvalInfo& info)
 		int r = RelRank(us, sq);
 		int f = Col(sq);
 		Bitboard stopSq = Up(us, 1ULL << sq);
-		info.pawnAttackSpan[us] |= T.pawnAttackSpan[us][sq];
 		bool opposed = (theirs & T.forwardFile[us][sq]) != 0;
 
 		Bitboard neighbours = ours & T.adjacentFiles[f];
 		Bitboard phalanx = neighbours & RowBB(Row(sq));
 		Bitboard support = ours & Movegen::GetPawnAttacks()[them][sq]; // Our defending pawns
 		bool doubled = (ours & T.forwardFile[us][sq]) != 0;
-		bool passed = !(theirs & T.passedMask[us][sq]) && !doubled;
+		// Passed, or a candidate. Only pawns it can capture in the way, or the pawns that would capture it
+		// after a push are no more than its phalanx, or one blocker on rank 5+ that a supporter can lever
+		Bitboard stoppers = theirs & T.passedMask[us][sq];
+		Bitboard lever = theirs & Movegen::GetPawnAttacks()[us][sq];
+		Bitboard leverPush = theirs & PawnAttacksBB(us, stopSq);
+		Bitboard blocked = theirs & stopSq;
+		bool passed = !doubled && (!(stoppers ^ lever)
+			|| (!(stoppers ^ leverPush) && Count(phalanx) >= Count(leverPush))
+			|| (stoppers == blocked && r >= 4 && (Up(us, support) & ~(theirs | PawnDoubleAttacksBB(them, theirs)))));
 
 		// Backward pawn. No pawn of ours beside or behind and its stop square
 		// is controlled or blocked by an enemy pawn
 		bool backward = !(neighbours & ~T.forwardRanks[us][sq]) && ((PawnAttacksBB(them, theirs) | theirs) & stopSq);
+
+		// Only pawns that can still advance threaten the squares in front of them
+		if (!backward && !blocked)
+			info.pawnAttackSpan[us] |= T.pawnAttackSpan[us][sq];
 
 		if (phalanx) score += Phalanx[r];
 		if (support) score += Supported[r];
@@ -274,6 +286,13 @@ S EvalPawns(EvalInfo& info)
 		if (theirs & stopSq) score += BlockedPawn[r];
 
 		if (doubled) score += Doubled;
+
+		// Opposed connected pawns are worth less, two supporters more
+		if ((support | phalanx) && opposed) score += ConnectedOpposed[r];
+		if (support & (support - 1)) score += Supported2;
+
+		// Our pawn right behind it and nothing defending it
+		if (!support && (ours & Down(us, 1ULL << sq))) score += DoubledBehind;
 
 		if (passed)
 		{
@@ -363,11 +382,17 @@ void Init(EvalInfo& info)
 	Bitboard snipers = (T.rookRays[ks] & (PiecesOf(info, them, ROOK) | PiecesOf(info, them, QUEEN)))
 		| (T.bishopRays[ks] & (PiecesOf(info, them, BISHOP) | PiecesOf(info, them, QUEEN)));
 	info.pinned[us] = 0;
+	info.blockers[us] = 0;
 	while (snipers)
 	{
 		Bitboard b = T.between[ks][PopLSB(snipers)] & occ;
-		if (b && !(b & (b - 1)) && (b & info.pieces[us]))
-			info.pinned[us] |= b;
+
+		if (b && !(b & (b - 1)))
+		{
+			info.blockers[us] |= b;
+			if (b & info.pieces[us])
+				info.pinned[us] |= b;
+		}
 	}
 
 	info.mobilityArea[us] = ~(stuckPawns |
@@ -491,6 +516,18 @@ S EvalPiecesOf(EvalInfo& info)
 		else
 		{
 			score += MobilityQueen[mobility];
+
+			// An enemy rook or bishop with only one piece between it and the queen is a pin or discovered attack
+			Bitboard snipers = (T.rookRays[sq] & PiecesOf(info, them, ROOK)) | (T.bishopRays[sq] & PiecesOf(info, them, BISHOP));
+			while (snipers)
+			{
+				Bitboard between = T.between[sq][PopLSB(snipers)] & occ;
+				if (between && !(between & (between - 1)))
+				{
+					score += WeakQueen;
+					break;
+				}
+			}
 		}
 	}
 	return score;
@@ -600,7 +637,7 @@ S EvalKing(EvalInfo& info)
 	Bitboard unsafeChecks = (rookLines & Attacked(info, them, ROOK) & ~safe)
 		| (bishopLines & Attacked(info, them, BISHOP) & ~safe)
 		| (knightChecks & ~safe);
-	int f[14] =
+	int f[18] =
 	{
 		info.attackerTypes[them][0],
 		info.attackerTypes[them][1],
@@ -615,7 +652,11 @@ S EvalKing(EvalInfo& info)
 		Count(unsafeChecks),
 		PiecesOf(info, them, QUEEN) ? 0 : 1,
 		flankAttacks,
-		1
+		1,
+		Count(info.blockers[us]),
+		flankAttacks* flankAttacks / 8,
+		Count(info.attacked[us][0] & flank & camp), // Our own attacks there defend
+		score.mg() / 8 // Shelter
 	};
 	bool on = info.attackersCount[them] > 1 - Count(PiecesOf(info, them, QUEEN));
 
@@ -623,7 +664,7 @@ S EvalKing(EvalInfo& info)
 	{
 		int mg = 0;
 		int eg = 0;
-		for (int i = 0; i < 14; ++i)
+		for (int i = 0; i < 18; ++i)
 		{
 			mg += Danger[i].mg() * f[i];
 			eg += Danger[i].eg() * f[i];
@@ -727,6 +768,21 @@ S EvalPassed(EvalInfo& info)
 	S score;
 
 	Bitboard b = info.passed[us];
+
+	// A passer blocked by a pawn only counts if one of our pawns can come up beside it
+	Bitboard blockedPassers = b & Down(us, info.pawns[them]);
+	if (blockedPassers)
+	{
+		Bitboard helpers = Up(us, info.pawns[us]) & ~info.pieces[them] & (~info.attacked2[them] | info.attacked[us][0]);
+		Bitboard stuck = blockedPassers & ~((helpers & ~FileABB) >> 1) & ~((helpers & ~FileHBB) << 1);
+		b &= ~stuck;
+		while (stuck)
+			score -= PassedRank[RelRank(us, PopLSB(stuck))];
+	}
+
+	const Bitboard heavies = PiecesOf(info, WHITE, ROOK) | PiecesOf(info, BLACK, ROOK)
+		| PiecesOf(info, WHITE, QUEEN) | PiecesOf(info, BLACK, QUEEN);
+
 	while (b)
 	{
 		int sq = PopLSB(b);
@@ -739,6 +795,21 @@ S EvalPassed(EvalInfo& info)
 		
 		score += PassedTheirKing[r] * theirDist;
 		score += PassedOurKing[r] * ourDist;
+
+		if (!(occ & (1ULL << blockSq)))
+		{
+			// Their rook or queen behind it on the file makes the whole way unsafe. Ours defends
+			Bitboard behind = T.forwardFile[them][sq] & heavies;
+			Bitboard unsafe = T.passedMask[us][sq];
+			if (behind & info.pieces[them])
+				score += PassedHeavyBehind[r];
+			else
+				unsafe &= info.attacked[them][0] | info.pieces[them];
+			if (!unsafe)
+				score += PassedSpanFree[r];
+			if ((behind & info.pieces[us]) || (info.attacked[us][0] & (1ULL << blockSq)))
+				score += PassedDefendedBlock[r];
+		}
 
 		if (occ & (1ULL << blockSq))
 			score += PassedBlocked[r];
