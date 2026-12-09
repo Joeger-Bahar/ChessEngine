@@ -21,7 +21,8 @@ using namespace std::chrono;
 TUNABLE(LMRBase, 70, 25, 150);			// LMR table: LMRBase / 100 + log(depth) * log(moves) / (LMRDivisor / 100)
 TUNABLE(LMRDivisor, 248, 150, 400);
 TUNABLE(LMRHistoryDiv, 6960, 4096, 16384);
-TUNABLE(AspDelta, 14, 12, 50);			// First aspiration window: score += AspDelta
+TUNABLE(AspDelta, 5, 3, 30);			// First aspiration window: score += AspDelta
+TUNABLE(AspScoreDiv, 7900, 3000, 20000);
 TUNABLE(RazorMargin, 309, 150, 600);	// Razoring margin per ply
 TUNABLE(RFPMargin, 77, 40, 160);		// Reverse futility margin per ply
 TUNABLE(RFPDepth, 7, 4, 12);			// Reverse futility pruning up to this depth
@@ -58,7 +59,9 @@ TUNABLE(QSSEEMargin, 50, 0, 150);
 TUNABLE(LMRDeeperBase, 32, 10, 80);			  // LMR search again one ply deeper when the reduced saerch beats the best score
 TUNABLE(LMRDeeperMult, 5, 0, 15);             //    by LMRDeeperBase + LMRDeeperMult * reduction
 TUNABLE(LMREvenDeeper, 355, 150, 700);        //    and two plies deeper when it beats alpha by this
-
+TUNABLE(BigCutoffMargin, 72, 30, 150);        // A bigger history bonus when the best move beats beta by this
+TUNABLE(EvalHistoryMult, 37, 10, 100);        // History from the static eval: -EvalHistoryMult * (last static eval + this one)
+TUNABLE(FailLowMargin, 56, 20, 120);          // A fail low this far below alpha (per ply) gives the opponent's move more
 
 constexpr int INF = std::numeric_limits<int>::max() / 4;
 constexpr int MATE_VAL = 1000000;
@@ -516,6 +519,9 @@ void Bot::UpdateContinuation(SearchStackEntry* ss, int piece, int to, int bonus)
 {
 	for (int back : { 1, 2, 4 })
 	{
+		// In check the move answers the check, so only the last two moves explain it
+		if (ss->inCheck && back > 2)
+			break;
 		SearchStackEntry* prev = ss - back;
 		if (prev->pieceIndex >= 0)
 			UpdateHistory(contHistory[(prev->pieceIndex * 64 + GetEnd(prev->move)) * 768 + piece * 64 + to], bonus);
@@ -670,10 +676,11 @@ Move Bot::GetMove()
 	int maxDepth = 8;
 	Move bestMove = Move();
 	int bestScore = -INF;
+	int averageScore = -INF; // Average of the iteration scores, the newest counts double. For the aspiration window's center
 
 	// Used for time management
 	Move previousBestMove = Move();
-	int previousScore = -lastSearchScore;
+	int previousScore = lastSearchScore;
 
 	int sameBestMove = 0; // Iterations in a row that keep the best move
 	double bestMoveChanges = 0; // New best moves at the root, each older interation counts for half as much
@@ -735,15 +742,18 @@ Move Bot::GetMove()
 		int delta = AspDelta;
 		int windowAlpha = -INF;
 		int windowBeta = INF;
+		int failedHigh = 0; // Fail highs in a row. Each one searches a ply less
 
-		if (depth >= 5 && std::abs(bestScore) < MATE_VAL - MAX_PLY)
+		if (depth >= 2 && std::abs(averageScore) < MATE_VAL - MAX_PLY)
 		{
-			windowAlpha = bestScore - delta;
-			windowBeta = bestScore + delta;
+			delta += (int)((long long)averageScore * averageScore / AspScoreDiv);
+			windowAlpha = averageScore - delta;
+			windowBeta = averageScore + delta;
 		}
 
 		while (true)
 		{
+			int searchDepth = std::max(1, depth - failedHigh);
 			int alpha = windowAlpha;
 			int beta = windowBeta;
 			int moveCount = 0;
@@ -771,13 +781,13 @@ Move Bot::GetMove()
 				int score;
 				if (moveCount == 1)
 				{
-					score = -Search(depth - 1, 1, -beta, -alpha, false);
+					score = -Search(searchDepth - 1, 1, -beta, -alpha, false);
 				}
 				else
 				{
-					score = -Search(depth - 1, 1, -alpha - 1, -alpha, true);
+					score = -Search(searchDepth - 1, 1, -alpha - 1, -alpha, true);
 					if (!quitEarly && score > alpha && score < beta) // Move was good, full research
-						score = -Search(depth - 1, 1, -beta, -alpha, false);
+						score = -Search(searchDepth - 1, 1, -beta, -alpha, false);
 				}
 
 				engine->UndoMove();
@@ -813,11 +823,13 @@ Move Bot::GetMove()
 				// Fail low. Scored below window, so lower bottom
 				windowBeta = (windowAlpha + windowBeta) / 2;
 				windowAlpha = std::max(currentBestScore - delta, -INF);
+				failedHigh = 0;
 			}
 			else if (currentBestScore >= windowBeta)
 			{
 				// Fail high. Score above window, so raise top and search that first
 				windowBeta = std::min(currentBestScore + delta, INF);
+				++failedHigh;
 				std::vector<Move>::iterator it = std::find(moves.begin(), moves.end(), currentBestMove);
 				if (it != moves.end())
 					std::rotate(moves.begin(), it, it + 1);
@@ -825,7 +837,7 @@ Move Bot::GetMove()
 			else
 				break; // Score inside window
 
-			delta += delta / 2; // Widen window faster every time
+			delta += delta / 3; // Widen window faster every time
 			if (delta > 500) { windowAlpha = -INF; windowBeta = INF; }
 		}
 
@@ -835,6 +847,7 @@ Move Bot::GetMove()
 			{
 				bestMove = currentBestMove;
 				bestScore = currentBestScore;
+				averageScore = averageScore == -INF ? bestScore : (2 * bestScore + averageScore) / 3;
 			}
 			else
 			{
@@ -944,8 +957,15 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 	(ss + 2)->cutoffCount = 0;
 	bool pvNode = (beta - alpha) > 1;
 	bool inCheck = engine->InCheck(movingColor);
+	ss->inCheck = inCheck;
 
 	if (engine->IsDraw() || engine->IsRepetitionDraw(ply)) return 0;
+
+	// Mate distance pruning. A shorter mate was found higher up, so no score here can beat it
+	alpha = std::max(alpha, -(MATE_VAL - ply));
+	beta = std::min(beta, MATE_VAL - ply - 1);
+	if (alpha >= beta)
+		return alpha;
 
 	if (depth <= 0 || engine->IsOver()) return Qsearch(alpha, beta, ply);
 
@@ -1018,7 +1038,14 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 		: Eval(movingColor, engine) - (followingNullMove ? 0 : (ss - 1)->statScore / StatEvalDiv));
 	ss->staticEval = staticEval;
 
-	// When the 
+	// The opponent's quiet move gets history from how much is changed the static eval
+	if (!inCheck && !excluded && (ss - 1)->pieceIndex >= 0 && (ss - 1)->captured == Pieces::NONE && (ss - 1)->staticEval != NO_EVAL)
+	{
+		int bonus = std::clamp(-EvalHistoryMult * ((ss - 1)->staticEval + staticEval), -HistBonusMax, HistBonusMax);
+		int prevPiece = (ss - 1)->pieceIndex;
+		UpdateHistory(historyHeuristic[prevPiece / 6][prevPiece % 6][GetStart((ss - 1)->move)][GetEnd((ss - 1)->move)], bonus);
+	}
+
 	int refinedEval = staticEval;
 	if (!inCheck && !excluded)
 	{
@@ -1039,6 +1066,8 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 		TTEntry pvEntry;
 		ttPv = tt.ttLookup(key, pvEntry) && pvEntry.pv;
 	}
+	if (!excluded)
+		ss->ttPv = ttPv;
 
 	// If the eval has improved since our last term. Used for more aggressive pruning
 	bool improving = false;
@@ -1285,12 +1314,10 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 			}
 
 			// SEE pruning quiet moves. Skip quiet moves that hang material
+			lmrDepth = std::max(lmrDepth, 0);
 			if (lmrDepth <= SEEQuietDepth && !SEE(move, -SEEQuietMult * lmrDepth * lmrDepth))
 				continue;
 		}
-
-		// SEE pruning captures. Skip captures that lose a lot of material
-		lmrDepth = std::max(lmrDepth, 0);
 
 		// Futility pruning for captures. Even winning the piece can't get the static eval up to alpha
 		if (ply > 0 && !inCheck && captureMove && hasNonPawn && !givesCheck && bestEval > -(MATE_VAL - MAX_PLY)
@@ -1465,72 +1492,90 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 			bestMove32 = move;
 		}
 
+		// Once a move raised alpha in a PV node, the other moves only have to show they're not better
+		// A shallower search does that
+		if (eval > alpha && eval < beta && depth > 1 && std::abs(eval) < MATE_VAL - MAX_PLY)
+			depth -= depth > 3 && depth < 12 ? 2 : 1;
+
+		bool raisedAlpha = eval > alpha;
 		alpha = std::max(alpha, eval);
 		if (alpha >= beta)
 		{
-			int bonus = HistoryBonus(depth);
-
-			// Stockfish 11: the opponent's quiet first move got refuted
-			if (((ss - 1)->moveCount == 1 || (ply > 0 && (ss - 1)->move == killerMoves[ply - 1][0]))
-				&& (ss - 1)->pieceIndex >= 0 && (ss - 1)->captured == Pieces::NONE)
-				UpdateContinuation(ss - 1, (ss - 1)->pieceIndex, GetEnd((ss - 1)->move), -HistoryBonus(depth + 1));
-
-			// Capture history, reward a capture that cut off, and penalize the cutoff move
-			if (captureMove)
-				UpdateHistory(CaptureHistoryEntry(move), bonus);
-			for (int i = 0; i < captureCount; ++i)
-				UpdateHistory(CaptureHistoryEntry(capturesTried[i]), -bonus);
-
-			if (!captureMove && (Pieces)GetPromotion(move) == Pieces::NONE) // Beta cutoff = good
-			{
-				if (killerMoves[ply][0] != move)
-				{
-					killerMoves[ply][1] = killerMoves[ply][0];
-					killerMoves[ply][0] = move;
-				}
-
-				int from = GetStart(move);
-				int to = GetEnd(move);
-				Piece movingPiece = engine->GetBoard()[from].GetPiece();
-				int pieceType = (int)movingPiece.GetType() - 1;
-
-				// Reward the move that caused the cutoff
-				UpdateHistory(historyHeuristic[(int)movingPiece.GetColor()][pieceType][from][to], bonus);
-
-				// Penalise the quiet moves searched before it that didn't cut off
-				for (int i = 0; i < quietCount; ++i)
-				{
-					Move q = quietsTried[i];
-					Piece p = engine->GetBoard()[GetStart(q)].GetPiece();
-					UpdateHistory(historyHeuristic[(int)p.GetColor()][(int)p.GetType() - 1][GetStart(q)][GetEnd(q)], -bonus);
-				}
-
-				// Countermove heuristic
-				Move prev = previousMoves[ply]; // The move that led to this node (moveLists[ply - 1][0] was just the parent's first move)
-				if (ply > 0 && !MoveIsNull(prev))
-				{
-					int prevFrom = GetStart(prev);
-					int prevTo = GetEnd(prev);
-					counterMoves[(int)movingPiece.GetColor()][prevFrom][prevTo] = move;
-				}
-
-				// Continuation history: reward the cutoff move, penalise the quiet moves tried before it
-				UpdateContinuation(ss, PieceIndex(movingPiece), to, bonus);
-				for (int i = 0; i < quietCount; ++i)
-				{
-					Move q = quietsTried[i];
-					UpdateContinuation(ss, PieceIndex(engine->GetBoard()[GetStart(q)].GetPiece()), GetEnd(q), -bonus);
-				}
-			}
 			ss->statScore = 0;
 			ss->cutoffCount += 1 + !ttMove;
 			break;
 		}
 
-		if (isQuiet && quietCount < 64)
-			quietsTried[quietCount++] = move;
-		else if (captureMove && captureCount < 32)
-			capturesTried[captureCount++] = move;
+		// Remember the moves that didn't raise alpha, to penalise them when another move turns out best
+		if (!raisedAlpha)
+		{
+			if (isQuiet && quietCount < 64)
+				quietsTried[quietCount++] = move;
+			else if (captureMove && captureCount < 32)
+				capturesTried[captureCount++] = move;
+		}
+	}
+
+	// History updates for the best move, whenever it raised alpha. That's a beta cutoff, or the best move
+	// of a PV node
+	if (bestEval > originalAlpha)
+	{
+		Move move = bestMove32;
+		bool captureMove = MoveIsCapture(move, engine->GetBitboardBoard());
+		int bonus = HistoryBonus(depth + (bestEval > beta + BigCutoffMargin)); // More when it beat beta by a lot
+
+		// Stockfish 11: the opponent's quiet first move got refuted
+		if (((ss - 1)->moveCount == 1 || (ply > 0 && (ss - 1)->move == killerMoves[ply - 1][0]))
+			&& (ss - 1)->pieceIndex >= 0 && (ss - 1)->captured == Pieces::NONE)
+			UpdateContinuation(ss - 1, (ss - 1)->pieceIndex, GetEnd((ss - 1)->move), -HistoryBonus(depth + 1));
+
+		// Capture history, reward the best capture, and penalize the other captures
+		if (captureMove)
+			UpdateHistory(CaptureHistoryEntry(move), bonus);
+		for (int i = 0; i < captureCount; ++i)
+			UpdateHistory(CaptureHistoryEntry(capturesTried[i]), -bonus);
+
+		if (!captureMove && (Pieces)GetPromotion(move) == Pieces::NONE)
+		{
+			if (killerMoves[ply][0] != move)
+			{
+				killerMoves[ply][1] = killerMoves[ply][0];
+				killerMoves[ply][0] = move;
+			}
+
+			int from = GetStart(move);
+			int to = GetEnd(move);
+			Piece movingPiece = engine->GetBoard()[from].GetPiece();
+			int pieceType = (int)movingPiece.GetType() - 1;
+
+			// Reward the best move
+			UpdateHistory(historyHeuristic[(int)movingPiece.GetColor()][pieceType][from][to], bonus);
+
+			// Penalise the quiet moves searched before it that didn't raise alpha
+			for (int i = 0; i < quietCount; ++i)
+			{
+				Move q = quietsTried[i];
+				Piece p = engine->GetBoard()[GetStart(q)].GetPiece();
+				UpdateHistory(historyHeuristic[(int)p.GetColor()][(int)p.GetType() - 1][GetStart(q)][GetEnd(q)], -bonus);
+			}
+
+			// Countermove heuristic
+			Move prev = previousMoves[ply]; // The move that led to this node (moveLists[ply - 1][0] was just the parent's first move)
+			if (ply > 0 && !MoveIsNull(prev))
+			{
+				int prevFrom = GetStart(prev);
+				int prevTo = GetEnd(prev);
+				counterMoves[(int)movingPiece.GetColor()][prevFrom][prevTo] = move;
+			}
+
+			// Continuation history: reward the best move, penalise the quiet moves tried before it
+			UpdateContinuation(ss, PieceIndex(movingPiece), to, bonus);
+			for (int i = 0; i < quietCount; ++i)
+			{
+				Move q = quietsTried[i];
+				UpdateContinuation(ss, PieceIndex(engine->GetBoard()[GetStart(q)].GetPiece()), GetEnd(q), -bonus);
+			}
+		}
 	}
 
 	// Check checkmate/stalemate
@@ -1547,9 +1592,17 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 	}
 
 	// Stockfish 11: every move failed low, so the opponent's quiet move that led here was good
-	if (foundLegal && !excluded && bestEval <= originalAlpha && (depth >= 3 || pvNode)
+	// The bonus grows with the depth, node type, how clearly it failed low, and how many moves they tried
+	if (foundLegal && !excluded && bestEval <= originalAlpha
 		&& (ss - 1)->pieceIndex >= 0 && (ss - 1)->captured == Pieces::NONE)
-		UpdateContinuation(ss - 1, (ss - 1)->pieceIndex, GetEnd((ss - 1)->move), HistoryBonus(depth));
+	{
+		int mult = (depth > 5) + (pvNode || cutNode) + (bestEval < originalAlpha - FailLowMargin * depth) + ((ss - 1)->moveCount > OppMoveCount);
+		UpdateContinuation(ss - 1, (ss - 1)->pieceIndex, GetEnd((ss - 1)->move), HistoryBonus(depth) * mult);
+	}
+
+	// No move got past alpha, so the opponent's move was probably good. If the position before it was on the PV, this joins it
+	if (bestEval <= originalAlpha && !excluded)
+		ttPv = ttPv || ((ss - 1)->ttPv && depth > 3);
 
 	// Update TT
 	int bestScore = bestEval;
