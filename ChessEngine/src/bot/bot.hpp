@@ -129,6 +129,7 @@ private:
 	int rootDepth = 0;
 	int timePerTurn = 12000; // In milliseconds
 	int softTime = -1;
+	int nmpMinPly = 0; // No null moves before this play, while a null move result is being verified
 	int lastSearchScore; // Our score after the last search for time management
 	int threads = 1;
 	bool quitEarly = false;

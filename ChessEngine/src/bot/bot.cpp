@@ -62,6 +62,11 @@ TUNABLE(LMREvenDeeper, 355, 150, 700);        //    and two plies deeper when it
 TUNABLE(BigCutoffMargin, 72, 30, 150);        // A bigger history bonus when the best move beats beta by this
 TUNABLE(EvalHistoryMult, 37, 10, 100);        // History from the static eval: -EvalHistoryMult * (last static eval + this one)
 TUNABLE(FailLowMargin, 56, 20, 120);          // A fail low this far below alpha (per ply) gives the opponent's move more
+TUNABLE(CheckExtensionDepth, 9, 5, 16);       // Checks get a ply more above this depth
+TUNABLE(NMPStatScore, 11500, 5000, 30000);    // No null move after an opponent move with more history than this
+TUNABLE(NMPVerifyDepth, 14, 8, 20);           // Verify null move cutoffs from this depth
+TUNABLE(ProbCutImproving, 30, 0, 80);         // ProbCut margin this much smaller when improving
+TUNABLE(InCheckProbCutMargin, 206, 100, 400); // ProbCut in check: a TT capture score at least beta + this
 
 constexpr int INF = std::numeric_limits<int>::max() / 4;
 constexpr int MATE_VAL = 1000000;
@@ -275,12 +280,41 @@ void Bot::ScoreMoves(const std::vector<Move>& moves, int* scores, int ply, bool 
 	int16_t* cont1 = nullptr;
 	int16_t* cont2 = nullptr;
 	int16_t* cont4 = nullptr;
+	int16_t* cont6 = nullptr;
 	if ((ss - 4)->pieceIndex >= 0)
 		cont4 = &contHistory[((ss - 4)->pieceIndex * 64 + GetEnd((ss - 4)->move)) * 768];
+	if (ply >= 2 && (ss - 6)->pieceIndex >= 0)
+		cont6 = &contHistory[((ss - 6)->pieceIndex * 64 + GetEnd((ss - 6)->move)) * 768];
 	if ((ss - 1)->pieceIndex >= 0)
 		cont1 = &contHistory[((ss - 1)->pieceIndex * 64 + GetEnd((ss - 1)->move)) * 768];
 	if ((ss - 2)->pieceIndex >= 0)
 		cont2 = &contHistory[((ss - 2)->pieceIndex * 64 + GetEnd((ss - 2)->move)) * 768];
+
+	// Squares the opponent attacks with pawns, pawns or minor pieces, and with pawns, minors or rooks, 
+	// and our pieces attacked by something cheaper
+	Bitboard attackedByPawns = 0;
+	Bitboard attackedByMinors = 0;
+	Bitboard attackedByRooks = 0;
+	Bitboard threatened = 0;
+
+	if (!onlyMVVLVA)
+	{
+		const BitboardBoard& bb = engine->GetBitboardBoard();
+		const int c = IsWhite(us) ? 0 : 1;
+		const Bitboard* theirs = bb.pieceBitboards[c ^ 1];
+		const Bitboard* ours = bb.pieceBitboards[c];
+		for (Bitboard p = theirs[0]; p; p &= p - 1)
+			attackedByPawns |= Movegen::GetPawnAttacks()[c ^ 1][std::countr_zero(p)];
+		attackedByMinors = attackedByPawns;
+		for (Bitboard p = theirs[1]; p; p &= p - 1)
+			attackedByMinors |= Movegen::GetKnightAttacks()[std::countr_zero(p)];
+		for (Bitboard p = theirs[2]; p; p &= p - 1)
+			attackedByMinors |= Movegen::BishopAttacks(std::countr_zero(p), bb.occupied);
+		attackedByRooks = attackedByMinors;
+		for (Bitboard p = theirs[3]; p; p &= p - 1)
+			attackedByRooks |= Movegen::RookAttacks(std::countr_zero(p), bb.occupied);
+		threatened = (ours[4] & attackedByRooks) | (ours[3] & attackedByMinors) | ((ours[1] | ours[2]) & attackedByPawns);
+	}
 
 	for (size_t i = 0; i < moves.size(); ++i)
 	{
@@ -302,7 +336,8 @@ void Bot::ScoreMoves(const std::vector<Move>& moves, int* scores, int ply, bool 
 			int capScore = PieceValue(captured) * 16 - PieceValue(moved) + promotionBonus
 				+ captureHistory[PieceIndex(moved)][GetEnd(move)][(int)captured.GetType() - 1] / 8;
 
-			scores[i] = (onlyMVVLVA || SEE(move, 0)) ? captureBonus + capScore : -captureBonus + capScore;
+			// Good captures can lose a little by SEE, so a bishop for a knight is one
+			scores[i] = (onlyMVVLVA || SEE(move, -capScore / 32)) ? captureBonus + capScore : -captureBonus + capScore;
 			continue;
 		}
 
@@ -315,9 +350,24 @@ void Bot::ScoreMoves(const std::vector<Move>& moves, int* scores, int ply, bool 
 		int score = historyHeuristic[(int)us][(int)moved.GetType() - 1][GetStart(move)][GetEnd(move)];
 
 		int current = PieceIndex(moved) * 64 + GetEnd(move);
-		if (cont1) score += cont1[current];
+		if (cont1) score += 2 * cont1[current]; // The opponents last move says the most
 		if (cont2) score += cont2[current];
 		if (cont4) score += cont4[current];
+		if (cont6) score += cont6[current];
+
+		// A piece attacked by something cheaper that moves where that can't take it
+		Bitboard fromBB = 1ULL << GetStart(move), toBB = 1ULL << GetEnd(move);
+		if (threatened & fromBB)
+		{
+			Pieces type = moved.GetType();
+			score += type == Pieces::QUEEN && !(toBB & attackedByRooks) ? 30000
+				: type == Pieces::ROOK && !(toBB & attackedByMinors) ? 15000
+				: !(toBB & attackedByPawns) ? 9000 : 0;
+		}
+
+		if (engine->GivesCheck(move))
+			score += 10000;
+
 		scores[i] = score;
 	}
 }
@@ -517,13 +567,13 @@ int& Bot::CaptureHistoryEntry(Move move)
 
 void Bot::UpdateContinuation(SearchStackEntry* ss, int piece, int to, int bonus)
 {
-	for (int back : { 1, 2, 4 })
+	for (int back : { 1, 2, 4, 6 })
 	{
 		// In check the move answers the check, so only the last two moves explain it
 		if (ss->inCheck && back > 2)
 			break;
 		SearchStackEntry* prev = ss - back;
-		if (prev->pieceIndex >= 0)
+		if (prev >= searchStack && prev->pieceIndex >= 0)
 			UpdateHistory(contHistory[(prev->pieceIndex * 64 + GetEnd(prev->move)) * 768 + piece * 64 + to], bonus);
 	}
 }
@@ -1108,6 +1158,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 		board.pieceBitboards[c][(int)Pieces::QUEEN - 1]) != 0;
 
 	if (!pvNode && !inCheck && !excluded && hasNonPawn && refinedEval >= beta && !(ss - 1)->nullMove
+		&& (ss - 1)->statScore < NMPStatScore && ply >= nmpMinPly
 		&& refinedEval >= staticEval && staticEval >= beta - NMPStaticMult * depth + NMPStaticBase - NMPStaticImp * improving) // Stockfish 11
 	{
 		// Adaptive reduction
@@ -1128,12 +1179,26 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 		if (quitEarly) return alpha;
 
 		if (nullScore >= beta)
-			return nullScore >= MATE_VAL - MAX_PLY ? beta : nullScore; // Fail-hard beta cutoff
+		{
+			if (nullScore >= MATE_VAL - MAX_PLY)
+				nullScore = beta;
+			if (nmpMinPly || depth < NMPVerifyDepth)
+				return nullScore; // Fail hair beta cutoff
+
+			// At high depth a wrong cutoff costs a lot, so check it with a normal search that
+			// doesn't allow null moves for the next few plies
+			nmpMinPly = ply + 3 * (depth - reduction) / 4;
+			int verified = Search(depth - reduction, ply, beta - 1, beta, false);
+			nmpMinPly = 0;
+			if (quitEarly) return alpha;
+			if (verified >= beta)
+				return nullScore;
+		}
 	}
 
 	// ProbCut, if a capture beats beta by a big margin even in a shallow search,
 	// the full search would probably fail high too
-	const int probCutBeta = beta + ProbCutMargin;
+	const int probCutBeta = beta + ProbCutMargin - ProbCutImproving * improving;
 	if (!pvNode && !inCheck && !excluded && depth >= 5 && std::abs(beta) < MATE_VAL - MAX_PLY)
 	{
 		TTEntry entry;
@@ -1183,6 +1248,15 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 		}
 	}
 
+	// ProbCut in check means no shallow search here, but a TT move that captured and beat beta is enough
+	if (inCheck && !pvNode && !excluded && ttMove && MoveIsCapture(ttMove, engine->GetBitboardBoard()) && std::abs(beta) < MATE_VAL - MAX_PLY)
+	{
+		TTEntry pcEntry;
+		if (tt.ttLookup(key, pcEntry) && (pcEntry.flag == TT_BETA || pcEntry.flag == TT_EXACT) && pcEntry.depth >= depth - 4
+			&& pcEntry.score >= beta + InCheckProbCutMargin && std::abs(pcEntry.score) < MATE_VAL - MAX_PLY)
+			return beta + InCheckProbCutMargin;
+	}
+
 	// Internal iterative reduction. If there's no TT move, this position hasn't been searched
 	// so move ordering is poor and a search is expensive. So search it shallower.
 	int iirReduction = (depth >= 4 && !ttMove && !excluded) ? 1 : 0;
@@ -1216,7 +1290,9 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 		else if (singularBeta >= beta)
 			return singularBeta; // Multicut
 		else if (ScoreFromTT(ttEntry.score, ply) >= beta)
-			singularExtension = -1; // Negative extension, search shallower
+			singularExtension = pvNode ? -2 : -3; // Negative extension, search shallower. It fails high anyway
+		else if (ScoreFromTT(ttEntry.score, ply) <= score || ScoreFromTT(ttEntry.score, ply) <= alpha)
+			singularExtension = -1; // Another move is about as good, or the TT move won't clear alpha
 	}
 
 	// Moves come from the staged move generation
@@ -1378,6 +1454,8 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 		if (move == ttMove && singularExtension)
 			newDepth += singularExtension;
 		else if (goodMovePushExtension)
+			newDepth += 1;
+		else if (opponentInCheck && depth > CheckExtensionDepth) // A check high up in the tree is worth a closer look
 			newDepth += 1;
 		ss->doubleExtensions = (ss - 1)->doubleExtensions + (move == ttMove &&
 			singularExtension == 2 ? 1 : 0);
