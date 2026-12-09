@@ -30,6 +30,7 @@ struct SearchStackEntry
 	int moveCount = 0; // Legal moves made so far in this node
 	Pieces captured = Pieces::NONE;
 	int statScore = 0; // History score of the quiet move made from this node
+	int cutoffCount = 0; // Beta cutoffs at this ply since the node two plies up started
 };
 
 enum class Stage : uint8_t
