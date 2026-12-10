@@ -35,6 +35,7 @@ void Uci::HandleCommand(const std::string& line)
         std::cout << "id author Joeger" << std::endl;
         std::cout << "option name Hash type spin default 128 min 1 max 4096" << std::endl;
         std::cout << "option name Threads type spin default 1 min 1 max 1024" << std::endl;
+        std::cout << "option name Move Overhead type spin default 10 min 0 max 5000" << std::endl;
         for (const TunableParam& p : TunableParams())
             std::cout << "option name " << p.name << " type spin default " << *p.value << " min " << p.min << " max " << p.max << std::endl;
         std::cout << "uciok" << std::endl;
@@ -160,23 +161,23 @@ void Uci::HandleGo(std::istringstream& iss)
 
         int movesLeft = movestogo > 0 ? movestogo : 30; // Estimate if unknown
 
-        // Time we should spend on this move, on average
-        int target = (myTime + myInc * (movesLeft - 1)) / movesLeft;
+        // Every move loses moveOverhead ms to gui or network, so take it off the clock
+        int timeLeft = myTime + myInc * (movesLeft - 1) - moveOverhead * (movesLeft + 2);
+        if (timeLeft < myTime / 10)
+            timeLeft = myTime / 10; // Still think a little when the clock is almost gone
         
+        // Time we should spend on this move, on average
+        int target = timeLeft / movesLeft;
+
         // Don't start a new depth at 75% of the target time. This is stretched in unclear
         // positions and shrinks on easy positions
         softTime = target * 75 / 100;
 
         // Never use more than 5x the target or 1/4 of the clock
         timeForMove = target * 5;
-        if (timeForMove > myTime / 4)
-            timeForMove = myTime / 4;
+        if (timeForMove > (myTime - moveOverhead) / 4)
+            timeForMove = (myTime - moveOverhead) / 4;
 
-        // Keep a little time for GUI communication
-        int overhead = myTime / 20;
-        if (overhead > 30)
-            overhead = 30;
-        timeForMove -= overhead;
         if (timeForMove < 5)
             timeForMove = 5;
         if (softTime > timeForMove)
@@ -230,6 +231,9 @@ void Uci::HandleSetOption(std::istringstream& is)
         bot->SetThreadCount(threads);
         helperBots.clear(); // Main again at next search
     }
+
+    if (name == "Move Overhead" && !value.empty())
+        moveOverhead = std::clamp(std::stoi(value), 0, 5000);
 
     for (TunableParam& p : TunableParams())
     {

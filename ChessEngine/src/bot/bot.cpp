@@ -18,55 +18,55 @@
 using namespace std::chrono;
 
 // Constants for the search for SPSA tuning
-TUNABLE(LMRBase, 70, 25, 150);			// LMR table: LMRBase / 100 + log(depth) * log(moves) / (LMRDivisor / 100)
+TUNABLE(LMRBase, 69, 25, 150);			// LMR table: LMRBase / 100 + log(depth) * log(moves) / (LMRDivisor / 100)
 TUNABLE(LMRDivisor, 248, 150, 400);
-TUNABLE(LMRHistoryDiv, 6960, 4096, 16384);
+TUNABLE(LMRHistoryDiv, 7595, 4096, 16384);
 TUNABLE(AspDelta, 5, 3, 30);			// First aspiration window: score += AspDelta
-TUNABLE(AspScoreDiv, 7900, 3000, 20000);
-TUNABLE(RazorMargin, 309, 150, 600);	// Razoring margin per ply
-TUNABLE(RFPMargin, 77, 40, 160);		// Reverse futility margin per ply
+TUNABLE(AspScoreDiv, 8269, 3000, 20000);
+TUNABLE(RazorMargin, 296, 150, 600);	// Razoring margin per ply
+TUNABLE(RFPMargin, 81, 40, 160);		// Reverse futility margin per ply
 TUNABLE(RFPDepth, 7, 4, 12);			// Reverse futility pruning up to this depth
-TUNABLE(NMPBase, 3, 1, 4);				// Null move reduction: NMPBase + depth / NMPDepthDiv 
-TUNABLE(NMPDepthDiv, 3, 2, 8);          //                      + (eval - beta) / NMPEvalDiv
-TUNABLE(NMPEvalDiv, 204, 100, 400);
-TUNABLE(ProbCutMargin, 185, 100, 400);  // ProbCut: how far above beta a capture has to get
-TUNABLE(SEMargin, 14, 8, 32);           // Singular extension margin: SEMargin / 8 centipawns per ply
+TUNABLE(NMPBase, 4, 1, 4);				// Null move reduction: NMPBase + depth / NMPDepthDiv 
+TUNABLE(NMPDepthDiv, 2, 2, 8);          //                      + (eval - beta) / NMPEvalDiv
+TUNABLE(NMPEvalDiv, 196, 100, 400);
+TUNABLE(ProbCutMargin, 176, 100, 400);  // ProbCut: how far above beta a capture has to get
+TUNABLE(SEMargin, 12, 8, 32);           // Singular extension margin: SEMargin / 8 centipawns per ply
 TUNABLE(DoubleExtMargin, 19, 10, 40);   // Double extension when this far below the singular beta
 TUNABLE(LMPBase, 3, 1, 8);              // Late move pruning after (LMPBase + depth^2) moves (half when not improving) 
 TUNABLE(LMPDepth, 8, 4, 12);            // Late move pruning up to this depth
-TUNABLE(FutilityBase, 96, 50, 200);    // Futility pruning: eval + FutilityBase + FutilityMult * LMRDepth <= alpha
-TUNABLE(FutilityMult, 98, 55, 220);
+TUNABLE(FutilityBase, 93, 50, 200);    // Futility pruning: eval + FutilityBase + FutilityMult * LMRDepth <= alpha
+TUNABLE(FutilityMult, 100, 55, 220);
 TUNABLE(FutilityDepth, 6, 3, 10);       // Futility pruning up to this LMRDepth
-TUNABLE(SEEQuietMult, 27, 15, 60);      // SEE pruning of quiet moves: threshhold -SEEQuietMult * lmrDepth^2
+TUNABLE(SEEQuietMult, 26, 15, 60);      // SEE pruning of quiet moves: threshhold -SEEQuietMult * lmrDepth^2
 TUNABLE(SEEQuietDepth, 6, 3, 10);
 TUNABLE(SEECaptureMult, 93, 50, 200);  // SEE pruning of captures: threshold -SEECaptureMult * depth
 TUNABLE(SEECaptureDepth, 6, 3, 10);
 TUNABLE(HistBonusMult, 16, 8, 32);			  // History bonus: HistBonusMult * depth^2 + 64 * depth - 64
-TUNABLE(HistBonusMax, 1612, 750, 3000);		  //    at most HistBonusMax
-TUNABLE(QSDeltaMargin, 200, 100, 400);		  // Qsearch delta pruning margin
+TUNABLE(HistBonusMax, 1502, 750, 3000);		  //    at most HistBonusMax
+TUNABLE(QSDeltaMargin, 217, 100, 400);		  // Qsearch delta pruning margin
 TUNABLE(NMPStaticMult, 16, 6, 32);            // Null move only when staticEval >= beta - NMPStaticMult * depth
-TUNABLE(NMPStaticBase, 160, 50, 300);		  //    + NMPStaticBase - NMPStaticImp * improving
+TUNABLE(NMPStaticBase, 169, 50, 300);		  //    + NMPStaticBase - NMPStaticImp * improving
 TUNABLE(NMPStaticImp, 15, 0, 50);
-TUNABLE(CounterPruneDepth, 4, 2, 7);          // Countermove pruning below this lmrDepth
-TUNABLE(StatEvalDiv, 642, 128, 2048);         // A new static eval -= the opponent's statScore / StatEvalDiv
-TUNABLE(OppMoveCount, 12, 6, 30);             // One less reduction when the opponent tried more moves than this
+TUNABLE(CounterPruneDepth, 5, 2, 7);          // Countermove pruning below this lmrDepth
+TUNABLE(StatEvalDiv, 841, 128, 2048);         // A new static eval -= the opponent's statScore / StatEvalDiv
+TUNABLE(OppMoveCount, 11, 6, 30);             // One less reduction when the opponent tried more moves than this
 TUNABLE(CaptureLMRDepth, 8, 4, 14);			  // Reduced captures get one more below this depth
-TUNABLE(ContPruneMargin, 2096, 1000, 4000);	  // Countermove pruning when cont1 + cont2 + cont4 < -ContPruneMargin * depth
-TUNABLE(CaptureFutilityBase, 98, 40, 200);	  // Futility for captures
-TUNABLE(CaptureFutilityMult, 124, 50, 250);	  // + CaptureFutilityMult * lmrDepth + the piece + capture history / CaptureFutilityHistDiv
+TUNABLE(ContPruneMargin, 1897, 1000, 4000);	  // Countermove pruning when cont1 + cont2 + cont4 < -ContPruneMargin * depth
+TUNABLE(CaptureFutilityBase, 99, 40, 200);	  // Futility for captures
+TUNABLE(CaptureFutilityMult, 125, 50, 250);	  // + CaptureFutilityMult * lmrDepth + the piece + capture history / CaptureFutilityHistDiv
 TUNABLE(CaptureFutilityHistDiv, 21, 8, 64);
-TUNABLE(QSSEEMargin, 50, 0, 150);
-TUNABLE(LMRDeeperBase, 32, 10, 80);			  // LMR search again one ply deeper when the reduced saerch beats the best score
+TUNABLE(QSSEEMargin, 46, 0, 150);
+TUNABLE(LMRDeeperBase, 31, 10, 80);			  // LMR search again one ply deeper when the reduced saerch beats the best score
 TUNABLE(LMRDeeperMult, 5, 0, 15);             //    by LMRDeeperBase + LMRDeeperMult * reduction
-TUNABLE(LMREvenDeeper, 355, 150, 700);        //    and two plies deeper when it beats alpha by this
-TUNABLE(BigCutoffMargin, 72, 30, 150);        // A bigger history bonus when the best move beats beta by this
-TUNABLE(EvalHistoryMult, 37, 10, 100);        // History from the static eval: -EvalHistoryMult * (last static eval + this one)
-TUNABLE(FailLowMargin, 56, 20, 120);          // A fail low this far below alpha (per ply) gives the opponent's move more
+TUNABLE(LMREvenDeeper, 346, 150, 700);        //    and two plies deeper when it beats alpha by this
+TUNABLE(BigCutoffMargin, 64, 30, 150);        // A bigger history bonus when the best move beats beta by this
+TUNABLE(EvalHistoryMult, 33, 10, 100);        // History from the static eval: -EvalHistoryMult * (last static eval + this one)
+TUNABLE(FailLowMargin, 57, 20, 120);          // A fail low this far below alpha (per ply) gives the opponent's move more
 TUNABLE(CheckExtensionDepth, 9, 5, 16);       // Checks get a ply more above this depth
-TUNABLE(NMPStatScore, 11500, 5000, 30000);    // No null move after an opponent move with more history than this
+TUNABLE(NMPStatScore, 10997, 5000, 30000);    // No null move after an opponent move with more history than this
 TUNABLE(NMPVerifyDepth, 14, 8, 20);           // Verify null move cutoffs from this depth
-TUNABLE(ProbCutImproving, 30, 0, 80);         // ProbCut margin this much smaller when improving
-TUNABLE(InCheckProbCutMargin, 206, 100, 400); // ProbCut in check: a TT capture score at least beta + this
+TUNABLE(ProbCutImproving, 27, 0, 80);         // ProbCut margin this much smaller when improving
+TUNABLE(InCheckProbCutMargin, 205, 100, 400); // ProbCut in check: a TT capture score at least beta + this
 
 constexpr int INF = std::numeric_limits<int>::max() / 4;
 constexpr int MATE_VAL = 1000000;
@@ -943,7 +943,7 @@ Move Bot::GetMove()
 		double scale = 1.0 + 1.8 * bestMoveChanges;
 		if (sameBestMove >= 8)
 			scale *= 0.6;
-		if (previousScore != -INF)
+		if (previousScore != -INF && std::abs(previousScore) < MATE_VAL - MAX_PLY)
 			scale *= std::clamp(1.0 + (previousScore - bestScore) / 12.0, 1.0, 3.0);
 
 		// The next depth would probably take 2-3x longer, so don't start it

@@ -33,6 +33,7 @@ private:
     Bot* bot;
     int hashMB = 128; // UCI "Hash" option for TT
     int threads = 1;  // UCI "Threads" option
+    int moveOverhead = 10; // UCI "Move Overhead". The ms each move loses to the GUI or network
 
     // For Lazy SMP
     std::string positionLine = "startpos"; // Last "position" command
