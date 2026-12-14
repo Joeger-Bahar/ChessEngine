@@ -17,6 +17,9 @@
 #define MAX_PLY 128
 #define MAX_MOVES 256 // Max amount of legal moves is 218
 #define NUM_PIECES 6
+#define CORRECTION_BITS 14 // A correction table has 2^14 entries for each side to move
+#define CORRECTION_GRAIN 256 // Correction entries are 1/256 centipawns
+#define CORRECTION_LIMIT (64 * CORRECTION_GRAIN) // One entry corrects at most 64 centipawns
 
 struct SearchStackEntry
 {
@@ -119,6 +122,14 @@ private:
 	// Capture history [moving piece][to square][captured piece type]
 	int captureHistory[12][64][6] = {};
 	int& CaptureHistoryEntry(Move move);
+
+	int16_t pawnCorrection[2][1 << CORRECTION_BITS] = {};
+	int16_t pieceCorrection[2][2][1 << CORRECTION_BITS] = {};
+	std::vector<int16_t> contCorrection;
+
+	int CorrectionEntries(const SearchStackEntry* ss, int16_t* entries[]); // This position's entries
+	int CorrectedEval(int rawEval, const SearchStackEntry* ss);
+	void UpdateCorrection(const SearchStackEntry* ss, int depth, int error);
 
 	// Stockfish 11 feature. Updates the continuation histories of the move made at node ss
 	void UpdateContinuation(SearchStackEntry* ss, int piece, int to, int bonus);

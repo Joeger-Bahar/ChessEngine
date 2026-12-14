@@ -67,6 +67,7 @@ TUNABLE(NMPStatScore, 10997, 5000, 30000);    // No null move after an opponent 
 TUNABLE(NMPVerifyDepth, 14, 8, 20);           // Verify null move cutoffs from this depth
 TUNABLE(ProbCutImproving, 27, 0, 80);         // ProbCut margin this much smaller when improving
 TUNABLE(InCheckProbCutMargin, 205, 100, 400); // ProbCut in check: a TT capture score at least beta + this
+TUNABLE(CorrectionWeight, 16, 4, 64);         // A correction update moves an entry (depth + 1) / 256 of the way, at most this / 256
 
 constexpr int INF = std::numeric_limits<int>::max() / 4;
 constexpr int MATE_VAL = 1000000;
@@ -103,6 +104,23 @@ static inline void UpdateHistory(int16_t& entry, int bonus)
 static inline void UpdateHistory(int& entry, int bonus)
 {
 	entry += bonus - entry * std::abs(bonus) / 16384;
+}
+
+// Where the pawns' correction entry is. The pawns always land on the same entry so they're mixed
+// into a key like the pawn table in eval does
+static inline int PawnCorrectionIndex(const BitboardBoard& board)
+{
+	uint64_t key = (board.pieceBitboards[0][0] ^ (board.pieceBitboards[1][0] * 0x9E3779B97F4A7C15ULL)) * 0xD6E8FEB86659FD93ULL;
+	return (int)(key >> (64 - CORRECTION_BITS));
+}
+
+// The same for one color's knights, bishops, rook, queens and king
+static inline int PieceCorrectionIndex(const BitboardBoard& board, int color)
+{
+	uint64_t key = 0;
+	for (int type = 1; type < 6; ++type)
+		key = (key ^ board.pieceBitboards[color][type]) * 0x9E3779B97F4A7C15ULL;
+	return (int)(key >> (64 - CORRECTION_BITS));
 }
 
 bool Bot::SEE(Move move, int threshold)
@@ -226,6 +244,7 @@ Bot::Bot(Engine* engine, Color color)
 	InitLMRTable();
 
 	contHistory.assign(768 * 768, 0);
+	contCorrection.assign(768 * 768, 0);
 }
 
 // Fill the LMR table. Called again from UCI when constants change
@@ -970,6 +989,49 @@ Move Bot::GetMove()
 		throw "Move was null\n";
 }
 
+// The correction history entries of the current position
+int Bot::CorrectionEntries(const SearchStackEntry* ss, int16_t* entries[])
+{
+	const BitboardBoard& board = engine->GetBitboardBoard();
+	int us = IsWhite(GameState::currentPlayer) ? 0 : 1;
+	int count = 0;
+	entries[count++] = &pawnCorrection[us][PawnCorrectionIndex(board)];
+	entries[count++] = &pieceCorrection[us][0][PieceCorrectionIndex(board, 0)];
+	entries[count++] = &pieceCorrection[us][1][PieceCorrectionIndex(board, 1)];
+	// The last two moves, like the continuation history
+	if ((ss - 1)->pieceIndex >= 0 && (ss - 2)->pieceIndex >= 0)
+		entries[count++] = &contCorrection[((ss - 2)->pieceIndex * 64 + GetEnd((ss - 2)->move)) * 768
+		+ (ss - 1)->pieceIndex * 64 + GetEnd((ss - 1)->move)];
+	return count;
+}
+
+// The static eval plus what the correction history learned about positions like this one
+int Bot::CorrectedEval(int rawEval, const SearchStackEntry* ss)
+{
+	int16_t* entries[8];
+	int count = CorrectionEntries(ss, entries);
+	int correction = 0;
+	for (int i = 0; i < count; ++i)
+		correction += *entries[i];
+
+	// A correction never makes an eval look like a tablebase win or a mate
+	return std::clamp(rawEval + correction / CORRECTION_GRAIN, -(TB_WIN - MAX_PLY) + 1, TB_WIN - MAX_PLY - 1);
+}
+
+// Moves this position's entries a little toward the error the search found. Deeper searches are trusted more
+void Bot::UpdateCorrection(const SearchStackEntry* ss, int depth, int error)
+{
+	int weight = std::min(depth + 1, CorrectionWeight); // Out of 256
+	int target = std::clamp(error, -1000, 1000) * CORRECTION_GRAIN;
+	int16_t* entries[8];
+	int count = CorrectionEntries(ss, entries);
+	for (int i = 0; i < count; ++i)
+	{
+		int value = (*entries[i] * (256 - weight) + target * weight) / 256;
+		*entries[i] = (int16_t)std::clamp(value, -CORRECTION_LIMIT, CORRECTION_LIMIT);
+	}
+}
+
 int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 {
 	if (ply >= MAX_PLY - 1) // Per-ply buffers end at MAX_PLY
@@ -1084,8 +1146,9 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 	}
 
 	// Stockfish 11: a new eval goes down a little when the opponents last move had a good history
-	int staticEval = inCheck ? NO_EVAL : (ttEval != NO_EVAL ? ttEval
+	int rawEval = inCheck ? NO_EVAL : (ttEval != NO_EVAL ? ttEval
 		: Eval(movingColor, engine) - (followingNullMove ? 0 : (ss - 1)->statScore / StatEvalDiv));
+	int staticEval = inCheck ? NO_EVAL : CorrectedEval(rawEval, ss);
 	ss->staticEval = staticEval;
 
 	// The opponent's quiet move gets history from how much is changed the static eval
@@ -1241,7 +1304,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 				if (quitEarly) return alpha;
 				if (score >= probCutBeta)
 				{
-					tt.ttStore(key, depth - 3, ScoreToTT(score, ply), move, TT_BETA, staticEval);
+					tt.ttStore(key, depth - 3, ScoreToTT(score, ply), move, TT_BETA, rawEval);
 					return score;
 				}
 			}
@@ -1688,8 +1751,16 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 	else if (bestScore >= beta) flag = TT_BETA;
 	else flag = TT_EXACT;
 
+	// The correction history learns how far the search ended up from the static eval.
+	// Not when a capture or promotion is the best move and only when the bound shows which was the eval was off
+	bool noisyBest = bestScore > originalAlpha && (MoveIsCapture(bestMove32, engine->GetBitboardBoard())
+		|| GetPromotion(bestMove32) != (int)Pieces::NONE);
+	if (!inCheck && !excluded && foundLegal && !noisyBest && std::abs(bestScore) < TB_WIN - MAX_PLY
+		&& !(flag == TT_BETA && bestScore <= staticEval) && !(flag == TT_ALPHA && bestScore >= staticEval))
+		UpdateCorrection(ss, depth, bestScore - staticEval);
+
 	if (!excluded)
-		tt.ttStore(key, depth - iirReduction, ScoreToTT(bestScore, ply), bestMove32, flag | (ttPv ? TT_PV : 0), staticEval);
+		tt.ttStore(key, depth - iirReduction, ScoreToTT(bestScore, ply), bestMove32, flag | (ttPv ? TT_PV : 0), rawEval);
 
 	return bestScore;
 }
@@ -1753,12 +1824,12 @@ int Bot::Qsearch(int alpha, int beta, int ply, int qply)
 	if (!inCheck)
 	{
 		standPat = ttEval != NO_EVAL ? ttEval : Eval(movingColor, engine);
-		standPatScore = standPat;
+		standPatScore = CorrectedEval(standPat, &searchStack[ply + 4]);
 
 		// A TT score above the static eval that is a lower bound is closer to the truth
 		TTEntry entry;
 		if (tt.ttLookup(key, entry) && std::abs(entry.score) < MATE_VAL - MAX_PLY
-			&& (entry.flag == TT_EXACT || (entry.flag == TT_BETA && entry.score > standPat) || (entry.flag == TT_ALPHA && entry.score < standPat)))
+			&& (entry.flag == TT_EXACT || (entry.flag == TT_BETA && entry.score > standPatScore) || (entry.flag == TT_ALPHA && entry.score < standPatScore)))
 			standPatScore = entry.score;
 
 
