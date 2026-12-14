@@ -68,6 +68,8 @@ TUNABLE(NMPVerifyDepth, 14, 8, 20);           // Verify null move cutoffs from t
 TUNABLE(ProbCutImproving, 27, 0, 80);         // ProbCut margin this much smaller when improving
 TUNABLE(InCheckProbCutMargin, 205, 100, 400); // ProbCut in check: a TT capture score at least beta + this
 TUNABLE(CorrectionWeight, 16, 4, 64);         // A correction update moves an entry (depth + 1) / 256 of the way, at most this / 256
+TUNABLE(NodeTMBase, 215, 150, 300);           // Time management: soft time x (NodeTMBase - NodeTMMult x the best move's share of the nodes) / 100
+TUNABLE(NodeTMMult, 162, 100, 250);
 
 constexpr int INF = std::numeric_limits<int>::max() / 4;
 constexpr int MATE_VAL = 1000000;
@@ -754,6 +756,7 @@ Move Bot::GetMove()
 	int sameBestMove = 0; // Iterations in a row that keep the best move
 	double bestMoveChanges = 0; // New best moves at the root, each older interation counts for half as much
 	int newBestMoves = 0; // New best moves at the root in this iteration
+	std::vector<int> rootMoveNodes(64 * 64, 0); // Nodes each root move got in this saerch
 
 	if (!isHelper && tb.Probeable(engine->GetBitboardBoard()))
 	{
@@ -845,6 +848,7 @@ Move Bot::GetMove()
 				++moveCount;
 				searchStack[4].moveCount = moveCount;
 				previousMoves[1] = move;
+				int nodesBefore = nodesSearched;
 
 				// PVS, assuming good move ordering
 				int score;
@@ -860,6 +864,7 @@ Move Bot::GetMove()
 				}
 
 				engine->UndoMove();
+				rootMoveNodes[GetStart(move) * 64 + GetEnd(move)] += nodesSearched - nodesBefore;
 
 				if (quitEarly)
 					break;
@@ -965,6 +970,13 @@ Move Bot::GetMove()
 		if (previousScore != -INF && std::abs(previousScore) < MATE_VAL - MAX_PLY)
 			scale *= std::clamp(1.0 + (previousScore - bestScore) / 12.0, 1.0, 3.0);
 
+		// The more of the nodes the best move got, the surer the search is about it
+		if (depth >= 6 && nodesSearched > 0)
+		{
+			double share = (double)rootMoveNodes[GetStart(bestMove) * 64 + GetEnd(bestMove)] / nodesSearched;
+			scale *= (NodeTMBase - NodeTMMult * share) / 100.0;
+		}
+
 		// The next depth would probably take 2-3x longer, so don't start it
 		if (softTime >= 0 && elapsed >= softTime * scale)
 			break;
@@ -976,7 +988,8 @@ Move Bot::GetMove()
 		return bestMove; // Only the main thread plays a move
 	}
 
-	std::cout << "info string Making " << MoveToUCI(bestMove) << " with score " << bestScore << std::endl;
+	int share = nodesSearched > 0 ? (int)(100LL * rootMoveNodes[GetStart(bestMove) * 64 + GetEnd(bestMove)] / nodesSearched) : 0;
+	std::cout << "info string Making " << MoveToUCI(bestMove) << " with score " << bestScore << ", " << share << "% of the nodes" << std::endl;
 	lastSearchScore = bestScore;
 	nodesSearched = 0;
 
