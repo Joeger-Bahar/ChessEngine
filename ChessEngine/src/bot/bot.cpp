@@ -368,7 +368,7 @@ void Bot::ScoreMoves(const std::vector<Move>& moves, int* scores, int ply, bool 
 		if (move == killer2) { scores[i] = killerBonus - 100; continue; }
 		if (move == counter) { scores[i] = killerBonus - 200; continue; } // Slightly below killer moves
 
-		int score = historyHeuristic[(int)us][(int)moved.GetType() - 1][GetStart(move)][GetEnd(move)];
+		int score = QuietHistory(PieceIndex(moved), move, ss->threats);
 
 		int current = PieceIndex(moved) * 64 + GetEnd(move);
 		if (cont1) score += 2 * cont1[current]; // The opponents last move says the most
@@ -730,12 +730,10 @@ Move Bot::GetMove()
 	// Clear killer moves before each search
 	memset(killerMoves, 0, sizeof(killerMoves));
 
-	//// Decay history heuristic scores
-	for (int i = 0; i < 2; ++i)
-		for (int j = 0; j < NUM_PIECES; ++j)
-			for (int x = 0; x < 64; ++x)
-				for (int y = 0; y < 64; ++y)
-					historyHeuristic[i][j][x][y] /= 2;
+	// Decay history heuristic scores
+	int* history = &historyHeuristic[0][0][0][0][0][0];
+	for (size_t i = 0; i < sizeof(historyHeuristic) / sizeof(int); ++i)
+		history[i] /= 2;
 
 	// Clear search stack
 	for (SearchStackEntry& se : searchStack)
@@ -743,6 +741,7 @@ Move Bot::GetMove()
 		se = SearchStackEntry();
 		se.staticEval = NO_EVAL;   // "unknown" for the spare entries and the root
 	}
+	searchStack[4].threats = Threats(); // The roots, for ordering its moves
 
 	int maxDepth = 8;
 	Move bestMove = Move();
@@ -1045,6 +1044,24 @@ void Bot::UpdateCorrection(const SearchStackEntry* ss, int depth, int error)
 	}
 }
 
+// Every square the opponent attacks
+Bitboard Bot::Threats()
+{
+	const BitboardBoard& board = engine->GetBitboardBoard();
+	int them = IsWhite(GameState::currentPlayer) ? 1 : 0;
+	const Bitboard* theirs = board.pieceBitboards[them];
+	Bitboard attacked = Movegen::GetKingAttacks()[std::countr_zero(theirs[5])];
+	for (Bitboard p = theirs[0]; p; p &= p - 1)
+		attacked |= Movegen::GetPawnAttacks()[them][std::countr_zero(p)];
+	for (Bitboard p = theirs[1]; p; p &= p - 1)
+		attacked |= Movegen::GetKnightAttacks()[std::countr_zero(p)];
+	for (Bitboard p = theirs[2] | theirs[4]; p; p &= p - 1)
+		attacked |= Movegen::BishopAttacks(std::countr_zero(p), board.occupied);
+	for (Bitboard p = theirs[3] | theirs[4]; p; p &= p - 1)
+		attacked |= Movegen::RookAttacks(std::countr_zero(p), board.occupied);
+	return attacked;
+}
+
 int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 {
 	if (ply >= MAX_PLY - 1) // Per-ply buffers end at MAX_PLY
@@ -1093,6 +1110,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 		return alpha;
 
 	if (depth <= 0 || engine->IsOver()) return Qsearch(alpha, beta, ply);
+	ss->threats = Threats();
 
 	uint64_t key = engine->GetZobristKey();
 	int ttScore = 0;
@@ -1111,7 +1129,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 		if (ttMove && p.GetType() != Pieces::NONE && p.GetColor() == movingColor)
 		{
 			bool quiet = !MoveIsCapture(ttMove, engine->GetBitboardBoard()) && GetPromotion(ttMove) == (int)Pieces::NONE;
-			int& history = historyHeuristic[(int)p.GetColor()][(int)p.GetType() - 1][GetStart(ttMove)][GetEnd(ttMove)];
+			int& history = QuietHistory(PieceIndex(p), ttMove, ss->threats);
 			if (score >= beta)
 			{
 				if (quiet)
@@ -1169,7 +1187,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 	{
 		int bonus = std::clamp(-EvalHistoryMult * ((ss - 1)->staticEval + staticEval), -HistBonusMax, HistBonusMax);
 		int prevPiece = (ss - 1)->pieceIndex;
-		UpdateHistory(historyHeuristic[prevPiece / 6][prevPiece % 6][GetStart((ss - 1)->move)][GetEnd((ss - 1)->move)], bonus);
+		UpdateHistory(QuietHistory(prevPiece, (ss - 1)->move, (ss - 1)->threats), bonus);
 	}
 
 	int refinedEval = staticEval;
@@ -1454,7 +1472,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 				continue;
 
 			// Good history gives the move a deeper reduced search and vice versa
-			lmrDepth += (historyHeuristic[piece / 6][piece % 6][GetStart(move)][to] + cont1 + cont2 + cont4) / LMRHistoryDiv;
+			lmrDepth += (QuietHistory(piece, move, ss->threats) + cont1 + cont2 + cont4) / LMRHistoryDiv;
 			lmrDepth = std::max(lmrDepth, -2);
 
 			int futilityValue = staticEval + FutilityBase + FutilityMult * lmrDepth;
@@ -1581,7 +1599,7 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 			// Reduce moves that have often caused cutoffs less
 			int piece = ss->pieceIndex;
 			int to = GetEnd(move);
-			int history = historyHeuristic[piece / 6][piece % 6][GetStart(move)][to];
+			int history = QuietHistory(piece, move, ss->threats);
 			for (int back : { 1, 2, 4 })
 			{
 				SearchStackEntry* prev = ss - back;
@@ -1703,14 +1721,14 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 			int pieceType = (int)movingPiece.GetType() - 1;
 
 			// Reward the best move
-			UpdateHistory(historyHeuristic[(int)movingPiece.GetColor()][pieceType][from][to], bonus);
+			UpdateHistory(QuietHistory(PieceIndex(movingPiece), move, ss->threats), bonus);
 
 			// Penalise the quiet moves searched before it that didn't raise alpha
 			for (int i = 0; i < quietCount; ++i)
 			{
 				Move q = quietsTried[i];
 				Piece p = engine->GetBoard()[GetStart(q)].GetPiece();
-				UpdateHistory(historyHeuristic[(int)p.GetColor()][(int)p.GetType() - 1][GetStart(q)][GetEnd(q)], -bonus);
+				UpdateHistory(QuietHistory(PieceIndex(p), q, ss->threats), -bonus);
 			}
 
 			// Countermove heuristic
@@ -1861,7 +1879,10 @@ int Bot::Qsearch(int alpha, int beta, int ply, int qply)
 		!inCheck, !inCheck && qply >= 1);
 
 	if (inCheck)
+	{
 		KeepEvasions(moves, engine->GetKingPosition(movingColor), EvasionSquares(engine, movingColor));
+		searchStack[ply + 4].threats = Threats();
+	}
 
 	int* scores = qMoveScores[ply];
 	ScoreMoves(moves, scores, ply, !inCheck, ttMove);

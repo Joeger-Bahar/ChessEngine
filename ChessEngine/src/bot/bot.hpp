@@ -35,6 +35,7 @@ struct SearchStackEntry
 	int statScore = 0; // History score of the quiet move made from this node
 	bool ttPv = false; // This position is or was on the PV
 	int cutoffCount = 0; // Beta cutoffs at this ply since the node two plies up started
+	Bitboard threats = 0; // Squares the opponent attacks in this position
 };
 
 enum class Stage : uint8_t
@@ -99,7 +100,15 @@ private:
 
 	TranspositionTable& tt = SharedTT(); // Singleton table
 	// [color][pieces][start square][end square]
-	int historyHeuristic[2][NUM_PIECES][64][64] = { { { { 0 } } } };
+	int historyHeuristic[2][NUM_PIECES][64][64][2][2] = {};
+	// The quiet history of a move. Moves from or to squares the opponent attacks have their own entires
+	int& QuietHistory(int pieceIndex, Move move, Bitboard threats)
+	{
+		int from = GetStart(move);
+		int to = GetEnd(move);
+		return historyHeuristic[pieceIndex / 6][pieceIndex % 6][from][to][(threats >> from) & 1][(threats >> to) & 1];
+	}
+	Bitboard Threats(); // Squares the opponent attacks
 	Engine* engine;
 	Color botColor;
 	
