@@ -109,6 +109,7 @@ private:
 		return historyHeuristic[pieceIndex / 6][pieceIndex % 6][from][to][(threats >> from) & 1][(threats >> to) & 1];
 	}
 	Bitboard Threats(); // Squares the opponent attacks
+	bool UpcomingRepetition(int ply); // The STM can repeat a position from earlier
 	Engine* engine;
 	Color botColor;
 	

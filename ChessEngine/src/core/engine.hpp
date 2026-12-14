@@ -43,6 +43,7 @@ public:
 	const BitboardBoard& GetBitboardBoard() const { return bitboards; }
 	const Color GetCurrentPlayer() const { return GameState::currentPlayer; }
 	const uint64_t GetZobristKey() { return zobristKey; }
+	const std::vector<uint64_t>& GetPositionStack() const { return positionStack; }
 	std::string GetFEN() const; // Get current position in FEN notation
 	uint64_t ComputeFullHash() const;
 

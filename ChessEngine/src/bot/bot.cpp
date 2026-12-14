@@ -1044,6 +1044,104 @@ void Bot::UpdateCorrection(const SearchStackEntry* ss, int depth, int error)
 	}
 }
 
+// Cuckoo tables (Marcl van Kervinck's idea from stockfish 10+)
+// Every move a knight, bishop, rook, queen, or king can make on an empty board, stored
+// by how it changes the zobrist key. When the current key and the key of an earlier position differ
+// by one of these, one move might get back there
+struct CuckooTables
+{
+	uint64_t keys[8192] = {};
+	Move moves[8192] = {};
+	CuckooTables();
+};
+
+// The two places a key can sit in the cuckoo tables
+static inline int Cuckoo1(uint64_t key) { return (int)(key & 8191); }
+static inline int Cuckoo2(uint64_t key) { return (int)((key >> 16) & 8191); }
+
+CuckooTables::CuckooTables()
+{
+	Zobrist zobrist; // Makes the same numbers as the engines
+	for (int index = 0; index < 12; ++index)
+	{
+		Pieces type = (Pieces)(index / 2 + 1);
+		if (type == Pieces::PAWN)
+			continue;
+		for (int a = 0; a < 64; ++a)
+		{
+			for (int b = a + 1; b < 64; ++b)
+			{
+				int rows = std::abs(a / 8 - b / 8);
+				int cols = std::abs(a % 8 - b % 8);
+				bool straight = rows == 0 || cols == 0;
+				bool diagonal = rows == cols;
+				bool reaches = type == Pieces::KNIGHT ? rows * cols == 2
+					: type == Pieces::BISHOP ? diagonal
+					: type == Pieces::ROOK ? straight
+					: type == Pieces::QUEEN ? straight || diagonal
+					: std::max(rows, cols) == 1;
+				if (!reaches)
+					continue;
+
+				// Put it in its first place. A key already there moves to its other place and so on
+				uint64_t key = zobrist.piece[index][a] ^ zobrist.piece[index][b] ^ zobrist.sideToMove;
+				Move move = EncodeMove(a, b);
+				int slot = Cuckoo1(key);
+				while (true)
+				{
+					std::swap(keys[slot], key);
+					std::swap(moves[slot], move);
+					if (move == 0)
+						break;
+					slot = slot == Cuckoo1(key) ? Cuckoo2(key) : Cuckoo1(key);
+				}
+			}
+		}
+	}
+}
+
+// The STM can play a move that brings back a position from earlier in this search. Then it can't
+// do worse than a draw
+bool Bot::UpcomingRepetition(int ply)
+{
+	static const CuckooTables cuckoo; // Made the first time this runs
+
+	// Only positions since the last capture, pawn move or null move can come back
+	SearchStackEntry* ss = &searchStack[ply + 4];
+	int end = GameState::halfmoves;
+	for (int back = 1; back <= ply && back <= end; ++back)
+	{
+		if ((ss - back)->nullMove)
+		{
+			end = back - 1;
+			break;
+		}
+	}
+
+	const std::vector<uint64_t>& keys = engine->GetPositionStack();
+	int last = (int)keys.size() - 1;
+	Bitboard occupied = engine->GetBitboardBoard().occupied;
+
+	// An odd number of plies back the opponent was to move, so one of ours can get there
+	for (int back = 3; back <= end && back < ply; back += 2)
+	{
+		uint64_t moveKey = keys[last] ^ keys[last - back];
+		int slot = Cuckoo1(moveKey);
+		if (cuckoo.keys[slot] != moveKey)
+		{
+			slot = Cuckoo2(moveKey);
+			if (cuckoo.keys[slot] != moveKey)
+				continue;
+		}
+
+		// The move is only possible if nothing stands in the way
+		Move move = cuckoo.moves[slot];
+		if ((BetweenBB(GetStart(move), GetEnd(move)) & occupied) == 0)
+			return true;
+	}
+	return false;
+}
+
 // Every square the opponent attacks
 Bitboard Bot::Threats()
 {
@@ -1102,6 +1200,13 @@ int Bot::Search(int depth, int ply, int alpha, int beta, bool cutNode)
 	ss->inCheck = inCheck;
 
 	if (engine->IsDraw() || engine->IsRepetitionDraw(ply)) return 0;
+
+	if (alpha < 0 && UpcomingRepetition(ply))
+	{
+		alpha = 0;
+		if (alpha >= beta)
+			return alpha;
+	}
 
 	// Mate distance pruning. A shorter mate was found higher up, so no score here can beat it
 	alpha = std::max(alpha, -(MATE_VAL - ply));
